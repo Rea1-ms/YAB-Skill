@@ -23,6 +23,7 @@ Python 后端 `server/`（starlette/uvicorn）+ Svelte 5 前端 `webapp/`（pnpm
 ## Always Read
 - 本说明包含仓库结构、常用入口和容易踩到的问题；只读当前任务对应的参考。
 - 改启动、配置、设备、通知或网页协议前，读 [架构参考](references/architecture.md)。
+- 改网页组件、请求入口或代码检查前，读 [前端开发](references/architecture.md#6-前端开发)。
 - 改容器构建、启动、数据保存或容器设备连接前，读 [容器构建与部署](references/docker.md)。
 - 改桌面构建、运行准备、配置迁移或安装界面前，读 [桌面发行与安装器](references/desktop-packaging.md)。
 - 改活动提示识别、截图诊断或离线样本回归前，读 [识别与截图回归](references/offline-regression.md)。
@@ -39,7 +40,7 @@ core/            # 自动化核心
   ocr/           #   baas_ocr_client(源码启动可准备 bin/，完整发行内置识别资源；bin/ 禁止提交)
 module/          # 游戏任务 (func_dict 在 core/Baas_thread.py 顶部注册, key=task func_name)
 server/          # WebUI 后端: hub.py(协议), service.py(任务与配置), app.py(路由), panels.py(面板 schema), frontend.py(构建), security.py(访问保护)
-webapp/          # WebUI 前端: Svelte5+Vite, src/lib/ws.ts 协议客户端, src/lib/i18n/(多语言), src/lib/components/fields/(13 种字段控件), build→dist 由后端 serve
+webapp/          # WebUI 前端: Svelte5+Vite, src/lib/api.ts 请求入口, src/lib/ws.ts 协议客户端, src/lib/i18n/(多语言), src/lib/components/fields/(13 种字段控件), build→dist 由后端 serve
 desktop/         # Electron 桌面壳、完整与轻量发行：build.cjs/bundle.py/runtime.cjs；NSIS 安装与卸载脚本
 src/             # 图像模板/rgb_feature/maatouch_bin 等静态资源
 config/          # 运行时生成 (gitignored): <dir>/config.json|event.json|switch.json + static.json
@@ -61,7 +62,7 @@ Alasio（框架参考）和 StarRailCopilot（设备方法参考）仅供只读�
 |---|---|
 | 源码启动 | 项目根目录运行 `uv sync --python 3.11`，再运行 `uv run python -m server --open`；默认本机端口 22267。无网页任务入口仍是 `main.py` |
 | 容器部署 | 读 [容器构建与部署](references/docker.md)；构建时预置网页、锁定依赖与识别资源，运行时保留数据卷和密码保护；没有容器引擎时明确尚未实跑 |
-| 前端开发 | 后端运行 `uv run python -m server --api-only --port 8000`；另一个终端进入 `webapp`，运行 `pnpm install --frozen-lockfile`、`pnpm dev`，网页代理到 8000 端口 |
+| 前端开发 | 后端运行 `uv run python -m server --api-only --port 8000`；另一个终端进入 `webapp`，运行 `pnpm install --frozen-lockfile`、`pnpm dev`，网页代理到 8000 端口；改动按 [前端开发](references/architecture.md#6-前端开发) 核对组件职责、请求入口和检查命令 |
 | 网页构建与打包 | `uv run python -m server.frontend --force` 强制重新构建；完整程序打包前必须已有 `webapp/dist/index.html` |
 | 网页监听设置 | 读 [架构参考](references/architecture.md) 与 [桌面网页访问](references/desktop-packaging.md#8-桌面网页访问)；源码与桌面默认共用本机 22267 端口，设置全局保存、重启生效，端口冲突明确报错 |
 | 弹窗宽度与网页图标 | 读 [弹窗与网页图标](references/architecture.md#弹窗与网页图标)；输入框撑满内容区并核对宽窄屏，标签与侧栏共用图标，静态目录也参与产物过期判断 |
@@ -83,7 +84,7 @@ Alasio（框架参考）和 StarRailCopilot（设备方法参考）仅供只读�
 | 加完成动作 | `core/Baas_thread.py: handle_then()` 按中文字符串精确匹配 `config.then`；下拉选项补 server/app.py THEN_OPTIONS |
 | 加游戏任务 | module/<task>.py 写 `implement(self)` → core/Baas_thread.py func_dict 注册 → default_config.py EVENT_DEFAULT_CONFIG 加事件 |
 | 改网页协议 | server/hub.py、server/app.py 与 webapp/src/lib/ws.ts 保持一致；修改配置或任务状态后推送相应主题，设备查询和连接通过调用回执返回结果 |
-| 本地验证 | 按改动选用架构参考中的启动、访问保护和设备离线回归；网页修改运行 `pnpm run check` 与 `pnpm build --emptyOutDir false`。协议修改还需验证实际接口收发 |
+| 本地验证 | 按改动选用架构参考中的启动、访问保护和设备离线回归；网页修改运行 `pnpm run verify`（格式、静态规则和类型检查）与 `pnpm build --emptyOutDir false`（保留旧产物的构建）。协议修改还需验证实际接口收发 |
 | 关窗轻量模式与页面提示 | 读 [窗口与页面提示](references/desktop-packaging.md#12-关窗轻量模式与页面提示)；区分轻量发行与页面释放，保存关窗选择，核对恢复、稳定布局及悬停到期 |
 | 桌面预览与表单回归失败 | 读 [主题与原生控件](references/desktop-packaging.md#4-暗黑模式与高分屏) 和 [回归隔离](references/desktop-packaging.md#回归隔离与诊断)；统一主题来源、串行运行原生预览，表单回归独立构建最新网页 |
 | 构建目录与缓存整理 | 读 [目录归属](references/desktop-packaging.md#13-构建目录与缓存归属)；中间目录可重建，缓存和正式产物分开，遵守用户不删除文件的约定并核对测试跳过 |
