@@ -26,7 +26,7 @@ Python 后端 `server/`（starlette/uvicorn）+ Svelte 5 前端 `webapp/`（pnpm
 - 改网页组件、请求入口或代码检查前，读 [前端开发](references/architecture.md#6-前端开发)。
 - 改容器构建、启动、数据保存或容器设备连接前，读 [容器构建与部署](references/docker.md)。
 - 改桌面构建、运行准备、配置迁移或安装界面前，读 [桌面发行与安装器](references/desktop-packaging.md)。
-- 改活动提示识别、截图诊断或离线样本回归前，读 [识别与截图回归](references/offline-regression.md)。
+- 改活动逐星统计、制约解除决战、活动提示识别或截图回归前，读 [识别与截图回归](references/offline-regression.md)。
 - 维护本技能时，用 [技能核对用例](references/skill-evals.md) 检查范围与行为；静态核对不等于自动触发实测。
 
 ## Repo Map
