@@ -8,6 +8,7 @@
 |---|---|
 | 构建、离线资源、发行依赖 | `desktop/README.md`、`desktop/build.cjs`、`desktop/bundle.py`、`desktop/python-version`、`uv.lock` |
 | 桌面更新与发布 | `desktop/README.md`、`desktop/build.cjs`、`desktop/update-config.cjs`、`desktop/updater.cjs`、`desktop/main.js`、`desktop/test/updater.test.cjs` |
+| 远程构建与发行草稿 | `desktop/maintenance.md`、`.forgejo/workflows/yab-windows-build.yml`、`desktop/ci-release.ps1` |
 | 环境准备、配置迁移、失败恢复 | `desktop/runtime.cjs`、`desktop/main.js`、`core/distribution.py`、`desktop/test/runtime.test.cjs` |
 | 网页监听与浏览器入口 | `server/webui_settings.py`、`desktop/webui.cjs`、`desktop/main.js`、`webapp/src/lib/components/WebServerSettings.svelte` |
 | 安装路径、页面、主题、卸载选择 | `desktop/electron-builder.cjs`、`desktop/installer.nsh`、`desktop/installer-ui.nsh`、`desktop/installer-pages.nsh`、`desktop/installer-i18n.nsh`、`desktop/installer-translations/`、`desktop/native/installer-ui.cpp`、`desktop/test/installer.test.cjs` |
@@ -48,11 +49,11 @@
 
 ### 桌面更新与发布
 
-桌面自动更新只对正式 NSIS（安装器工具）安装版启用。源码目录和解压包不调用安装器更新；安装版通过 electron-updater（桌面更新库）的通用静态源，从 GitHub Releases（平台发行页）读取版本清单，再下载并校验对应变体的安装包。当前不调用平台接口、不使用个人令牌，也不接入镜像酱。码云仅作为后续可选发行分发方向，尚未接入，不能描述为已支持自动切换或回退。
+桌面自动更新只对正式 NSIS（安装器工具）安装版启用。源码目录和解压包不调用安装器更新；安装版通过 electron-updater（桌面更新库）的通用静态源，从 GitHub Releases（平台发行页）读取版本清单，再下载并校验对应变体的安装包。客户端直接读取公开清单，无需平台账户或令牌。码云仅作为后续可选发行分发方向，尚未接入，不能描述为已支持自动切换或回退。
 
 正式安装版每次主界面启动完成后、进入“更新与帮助”时自动检查，状态和简短错误紧跟检查按钮。30 秒只限制自动触发，手动检查可立即重试；检查、下载、待安装及安装时不重复检查。检查只获取版本信息，下载和安装仍由用户点击。
 
-每日定时检查为可选项，默认关闭、默认本机时间 08:00，用户可修改时分；不是每小时轮询，也不限制每天只能检查一次。开关与时间保存在安装目录内的 `config/desktop-update.json`（更新检查设置），安装结果仍写安装目录根部的 `desktop-update.json`（更新状态记录），不创建每日检查日期文件。参考固定版本 [MXU v2.10.0-beta.2（Maa 新界面版本）自动检查服务](https://github.com/MistEO/MXU/blob/v2.10.0-beta.2/src/services/autoUpdateCheck.ts)和[启动及定时安排](https://github.com/MistEO/MXU/blob/v2.10.0-beta.2/src/App.tsx)；后续核对实现时按此版本与当前源码区分。
+每日定时检查为可选项，默认关闭、默认本机时间 08:00，用户可修改时分；不是每小时轮询，也不限制每天只能检查一次。开关和时间保存在实际配置目录的 `desktop-update.json`（更新检查设置），安装结果保存在同目录的 `desktop-update-result.json`（更新状态记录）。参考固定版本 [MXU v2.10.0-beta.2（Maa 新界面版本）自动检查服务](https://github.com/MistEO/MXU/blob/v2.10.0-beta.2/src/services/autoUpdateCheck.ts)和[启动及定时安排](https://github.com/MistEO/MXU/blob/v2.10.0-beta.2/src/App.tsx)；后续核对实现时按此版本与当前源码区分。
 
 发布前同步 `pyproject.toml`（项目元信息）、`desktop/package.json`（桌面元信息）和 `webapp/package.json`（网页元信息），运行 `uv lock`（更新 Python 锁文件），然后在 Windows x64（64 位视窗系统）上检查并构建：
 
@@ -70,13 +71,16 @@ pnpm -C desktop dist:lite:system
 
 三个变体使用同一个 `v<版本>`（版本标签）Release（平台发行），分别上传安装包、对应的 `.exe.blockmap`（安装包分块清单）和 `latest.yml`、`latest-lite.yml`、`latest-lite-system.yml`（更新清单）。压缩包可供手动使用，不参与安装版自动更新。发布后必须用已安装的旧版本实际完成检查、下载、重启和覆盖安装。
 
-更新准备只在安装目录内、与 `YAB.exe`（主程序）同级的位置写入 `desktop-update.json`（更新状态记录），保存目标版本和完成状态；不会把安装包或配置复制到用户数据目录。`electron-updater`（桌面更新库）的下载临时缓存由更新库自行管理。
+更新状态记录保存目标版本和完成状态。可访问安装内数据的账户可从程序旁旧记录复制迁移，已有新记录优先。安装中保留配置和数据。`electron-updater`（桌面更新库）的下载临时缓存由更新库管理。
 
 
 #### 远程构建与发行草稿
 
+- 日常在开发分支验证，合并后的主分支同步到 Forgejo（构建服务）后构建三种发行。发布标签先推 GitHub（代码托管平台），再推 Forgejo。核对标签版本、两端实际提交和三种安装包清单，再复用同一提交的产物。发行上传令牌只从操作密钥传给上传步骤。
 - 打标签前把 `desktop/release-notes/v<版本>.md`（发行说明）与版本更新一起合入。下载表每种发行各列安装包、压缩包和首次启动要求，更新记录置于折叠区。新草稿优先读非空说明，缺少时由平台生成初稿。重跑补写空白正文、补传缺少的附件，保留已有正文；旧标签缺说明时在发行页手动补写。同名附件内容不同先核对，已发布版本不改写。两份源码压缩包由平台按标签生成。发布前核对正文和附件，客户端里的更新说明来自更新清单。
+- 连接失败先区分握手、主机校验和账户认证。握手前断开检查转发和虚拟机服务监听；主机指纹与虚拟机控制台核对后登记；账户认证检查实际用户、组成员与授权公钥文件。Windows（视窗系统）可选组件名称中的后缀与实际服务版本分别核对，服务版本用 `sshd -V`（查看服务版本）。用执行器身份核对远程 PowerShell 7（命令行）和构建工具。
 - 日志出现 `#< CLIXML`（序列化标记）或中文变成问号时，核对构建和上传的远程 PowerShell 启动参数 `-OutputFormat Text`（纯文本输出）及控制台输入、输出与 `$OutputEncoding`（传给外部命令的文本编码）的 UTF-8（统一编码）设置。重定向时检查中文、标准错误与退出码，复用构建目录后仍核对产物。
+- 文档记录报错、失败阶段和已验证范围，使用通用描述替代真实主机、账户、内网地址、转发端口、指纹和机器专用路径。分别记录本机模拟、远程出包、草稿上传及正式发布后的旧版升级。
 
 ## 2. 版本、配置与品牌兼容
 
@@ -230,6 +234,7 @@ pnpm -C desktop dist:lite:system
 ## 10. 启动反馈
 
 - 先读 desktop/startup.cjs（状态与覆盖视图）、desktop/startup-page.js（渲染与过渡）、desktop/main.js（生命周期）及对应启动回归。进度按实际阶段估算，下载或等待时不按计时器虚增，重试不回退。
+- 启动页由主进程传入当前桌面应用版本，显示在应用名右侧。渲染回归使用可识别的模拟版本检查显示。
 - 环境准备、后端日志和识别初始化持续显示在独立启动页；日志按真实输出追加，限制大小并允许停止自动滚动。输出分段不能截断多字节字符，失败和重试保留日志及错误。
 - 后端和识别就绪且主界面加载成功后，才显示 100% 并淡出覆盖页；失败不播放成功过渡。减少动态效果时直接显示主界面，渲染停止时也不能让装饰动画阻塞进入。
 - 启动状态与设置接口只允许自己的本地顶层页面访问，其他窗口、后端网页和子框架不能读取日志或选择可执行文件。
@@ -246,7 +251,6 @@ pnpm -C desktop dist:lite:system
 - 先读 desktop/window-mode.cjs（关窗状态）、desktop/main.js（主进程）、对应回归及 desktop/README.md（桌面说明）。关窗轻量模式与轻量发行包分开：前者销毁窗口释放页面，主进程、后端和任务仍运行；后者减少包内运行资源，不代表只剩核心。
 - “关闭窗口时的操作”提供仅关闭窗口、开启轻量模式和询问，默认询问；提示默认勾选“下次不再提示”。选择保存到应用数据目录的 desktop-settings.json（桌面设置），取消不记住。准备未完成或其他设置、提示窗口打开时只隐藏。
 - 从托盘恢复时复用后端，重建页面并恢复同源地址、窗口位置与大小；未保存输入会丢失，快速重复点击不得创建多个窗口。不承诺固定一秒内恢复或固定节省内存；用户单次测量只作为观察。此模式不改变硬件加速；普通启动未主动禁用，仅无头冒烟入口禁用。
-- 启动页由主进程传入当前桌面应用版本，显示在应用名右侧。渲染回归使用可识别的模拟版本检查显示。
 - 工具路径、检测状态和版本共用稳定布局，“正在检查”不额外插入一行推动下方内容。设置页及网页访问页复用现有样式，宽屏短选项避免无谓换行，窄屏不溢出；用真实页面分别检查。
 - webapp/src/lib/components/ToastHost.svelte（页面提示）固定在右上方，顶部倒计时条随实际时长缩短。到期时若鼠标悬停或键盘焦点仍在提示内，暂不关闭；两者离开后退出，不是重新开始倒计时。主动关闭保留，退出同时淡出、收缩高度，减少动态效果时立即切换；元素销毁清理计时和监听。
 - 选用现有窗口状态、真实设置页和提示渲染回归，检查关窗选择、持久化、释放与恢复、布局及到期交互；只改文档不重复产品测试。具体检查文件按 desktop/test（桌面回归目录）当前实现定位。
