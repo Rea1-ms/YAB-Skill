@@ -11,6 +11,7 @@
 | 远程构建与发行草稿 | `desktop/maintenance.md`、`.forgejo/workflows/yab-windows-build.yml`、`desktop/ci-release.ps1` |
 | 环境准备、配置迁移、失败恢复 | `desktop/runtime.cjs`、`desktop/main.js`、`core/distribution.py`、`desktop/test/runtime.test.cjs` |
 | 网页监听与浏览器入口 | `server/webui_settings.py`、`desktop/webui.cjs`、`desktop/main.js`、`webapp/src/lib/components/WebServerSettings.svelte` |
+| 目录权限、安装身份、数据保留 | `desktop/installer-data.nsh`、`desktop/installer-progress.cjs`、`desktop/installer.nsh`、`desktop/runtime.cjs`、`desktop/test/installer.test.cjs` |
 | 安装路径、页面、主题、卸载选择 | `desktop/electron-builder.cjs`、`desktop/installer.nsh`、`desktop/installer-ui.nsh`、`desktop/installer-pages.nsh`、`desktop/installer-i18n.nsh`、`desktop/installer-translations/`、`desktop/native/installer-ui.cpp`、`desktop/test/installer.test.cjs` |
 | 复选框素材、许可、摘要 | `desktop/assets/checkbox/README.md`、`desktop/generate_checkbox_assets.cjs`、`desktop/build_installer_ui.py`、`desktop/.gitattributes`、`desktop/native/installer-ui.cpp` |
 | 总进度与解压模板 | `desktop/installer-progress.cjs`、`desktop/build.cjs`、`desktop/native/installer-ui.cpp`、`desktop/installer.nsh`、`desktop/test/installer.test.cjs` |
@@ -89,20 +90,20 @@ pnpm -C desktop dist:lite:system
 
 二开版本取自 pyproject.toml（项目元信息），同时核对桌面与网页元信息及 uv.lock（依赖锁文件）；包内版本由构建生成，不能读取旧启动器版本或当前工作目录替代。原仓库地址、版本和完整哈希固定保存在 tool.yab.upstream（上游基准），帮助页显示短哈希并链接完整提交；没有版本库目录时仍须可用。实际对齐上游后才更新基准，不随二开版本自动变化。
 
-发行版默认把配置放在 `YAB.exe` 同级的 `config`：
+安装版和解压版优先使用 `YAB.exe`（桌面入口）旁的 `config`（配置目录）和 `data`（运行数据目录）。
 
-- `profiles` 保存各任务配置，`ocr` 保存识别设置，`webui.json` 保存全局网页监听设置；`YAB_CONFIG_DIR` 可覆盖配置根目录。
-- 轻量包的 config/runtime-settings.json（运行设置）保存工具来源和依赖镜像，从托盘修改后下次启动使用。虚拟环境位于用户运行数据下的 runtimes/<依赖标识>/.venv（专用环境），不在安装目录。
-- 运行环境、日志和浏览器状态默认放在当前用户应用数据下的 `yab-desktop`（新版运行数据目录）；更新流程不在此目录保存安装包或配置备份。不自动使用原 BAAS 数据目录。`BAAS_DESKTOP_DATA`（运行数据位置环境变量）可显式覆盖位置。
-- 源码启动继续沿用源码目录布局。程序旁目录不可写时明确提示；不要静默切换配置位置导致用户误以为数据丢失。
+- `profiles`（任务配置目录）保存各套任务配置，`ocr`（识别设置目录）保存识别设置，`webui.json`（网页设置）保存全局监听设置。`YAB_CONFIG_DIR`（配置目录环境变量）可覆盖配置根目录。
+- 全用户版由发起安装的账户使用已授权的程序旁目录，其他账户使用各自的 `%LOCALAPPDATA%\YAB\all-users`（全用户版的个人数据目录）。程序旁目录不可写时，配置和运行数据分别回退到本机应用数据目录。回退位置已经初始化时继续使用，以免权限变化后读取旧配置。
+- `runtime-settings.json`（运行设置）位于实际配置目录，保存工具来源和依赖镜像，从托盘修改后下次启动使用。轻量包默认把解释器放在实际运行数据目录的 `python`（解释器目录），虚拟环境使用该数据目录的 `runtimes`（依赖环境目录）。
+- 运行数据目录还保存日志和浏览器状态，可由 `BAAS_DESKTOP_DATA`（运行数据位置环境变量）覆盖。旧 `yab-desktop`（旧运行数据目录）用于兼容与迁移。同一安装的桌面设置和浏览器状态可复制到新位置，原件保留。源码启动沿用源码布局。
 
 修改迁移与运行准备时，保留以下次序和约束：
 
 1. 先校验发行清单及文件摘要，再运行任何内置工具。
-2. `versions`（源码版本目录）与 `runtimes`（依赖环境目录）分开。源码变化可复用相同依赖环境，完整摘要和就绪标记都匹配才可复用；目录名使用短摘要前缀与随机后缀，避免 Windows（视窗系统）原生依赖路径过长或复用失败残留。
-3. 旧配置先复制到随机待发布目录，再发布；原件保留，目标已有本地配置时优先使用目标。发布遇到临时文件占用，只针对 `EPERM/EACCES/EBUSY`（权限或占用错误）有限退避重试，持续失败时保留原数据与失败目录。
-4. 版本目录的相对配置路径通过 junction（目录联接）连接共享配置。遇到 `WinError183`（目标已存在）时检查包是否混入运行配置，以及创建目录的先后顺序；不能通过删除用户配置解决。
-5. 健康检查通过后才启用新版。准备或启动失败，只向使用相同配置位置的上一版本回退；无头冒烟失败必须报失败，不能把回退成功算作新版通过。
+2. 程序直接使用安装内的发行文件。源码变化可复用相同依赖环境，核对完整摘要、就绪标记及解释器探测结果。环境目录名使用短摘要前缀与随机后缀，避免 Windows（视窗系统）原生依赖路径过长。
+3. 迁移旧配置时保留原件，目标已有本地配置时优先使用目标。遇到已有文件或联接时，先检查目标内容及目录创建顺序。
+4. 识别服务从运行数据目录通过目录联接读取内置模型及实际配置目录的识别设置。
+5. 桌面与后端版本一致、识别就绪且主界面打开后才记录更新完成。准备或启动失败时保留错误和日志。
 6. 环境准备完成后才开始计算后端启动的 90 秒就绪预算。
 
 ## 3. 安装目录的最终约定
@@ -116,6 +117,12 @@ pnpm -C desktop dist:lite:system
 - `afterPack`（应用打包后钩子）生成 `installer-generated.nsh`，并把 `installer-ui.nsh`、`installer-controls.nsh` 复制到同次发行目录。修改包含关系后要验证正式安装器，而不只编译独立预览。
 
 目录页说明和目录分组沿用参考项目的句式；名称与版本取自构建元数据，标准按钮提示取自语言包，不在译文中固定版本或另加下方预览。
+
+### 安装范围与目录权限
+
+- 个人版使用当前账户的权限，目标目录可写时直接安装和更新。全用户版按安装登记的范围请求提权，自定义路径可写也沿用该范围。提权分支之后、调用旧版卸载器之前，探测能否在目标目录创建文件及子目录；失败显示目录并保留旧版。
+- 全用户版首次安装记录提权前发起账户的身份，仅向该账户授予 `config`（配置目录）和 `data`（运行数据目录）的修改权限。覆盖更新保留原有归属，普通启动使用该账户现有权限。
+- 权限回归覆盖可写自定义路径、只允许创建文件及完全拒写的目录、更新拒写保留旧版、全用户版授权和不同账户的数据路径。真实临时目录访问控制、模拟提权与账户身份、卸载路径日志分别记录。真实跨账户流程需另在隔离系统验证。
 
 当前安装器使用 NSIS（安装器工具），未切换到 Inno Setup（另一种安装器工具）；后者如被明确要求，需要单独维护脚本和升级、卸载兼容规则。
 
@@ -157,8 +164,9 @@ pnpm -C desktop dist:lite:system
 
 ## 5. 卸载数据选择
 
-“保留应用数据”默认勾选；升级始终保留数据。取消勾选后才允许清理本安装目录的 `config`（配置目录），以及当前用户默认的 `yab-desktop`（新版运行数据目录）。
-原 BAAS 数据目录和环境变量指定到其他位置的数据均不自动清理。
+“保留应用数据”默认勾选，覆盖更新保留数据和归属。全用户版按需请求授权，取消授权即停止卸载。
+
+主动清理使用发起卸载账户的权限，只清理该账户管理的安装内配置和运行数据、对应安装范围的本机默认数据，以及当前账户的旧 `yab-desktop`（旧运行数据目录）。清理不跟随目录联接。其他账户、原 BAAS（旧版程序）及显式指定到其他位置的数据保留。
 
 - 普通静默卸载保留数据；显式 `--delete-app-data`（删除应用数据参数）仅允许与 `/S`（静默运行参数）使用。更新时或用该参数绕过交互选择时应拒绝。
 - 程序文件按本次构建的文件清单处理；不要笼统递归删除安装根目录，避免误删配置或用户新增文件。
@@ -211,7 +219,7 @@ pnpm -C desktop dist:lite:system
 
 桌面窗口、托盘浏览器入口和外部浏览器复用同一个服务；默认 127.0.0.1:22267，退出应用时一起停止。不要另起一套网页服务，也不要为端口冲突静默改用随机端口。
 
-- 设置保存在程序旁的 config/webui.json（全局网页配置）；源码默认使用源码目录的同名文件，YAB_CONFIG_DIR（配置根目录）可覆盖位置。
+- 设置保存在实际配置目录的 `webui.json`（全局网页配置）；源码默认使用源码目录下的 `config/webui.json`（全局网页配置），`YAB_CONFIG_DIR`（配置根目录环境变量）可覆盖位置。
 - 桌面端 BAAS_DESKTOP_PORT（端口环境变量）和源码端显式启动参数优先于保存值；缺文件使用默认值，坏文件、非法地址或端口明确报错。保存校验必须拒绝布尔值端口。
 - 页面分别显示 saved（已保存）与 active（当前运行）状态，保存后提示重启，不在任务运行时自动重启服务。
 - 非回环监听仍要求 BAAS_WEBUI_TOKEN（访问密码环境变量），密码不保存到配置中。启用密码后桌面窗口和浏览器都需登录。
