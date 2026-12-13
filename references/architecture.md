@@ -19,7 +19,7 @@
 - 全局主题为 `Meta`（元数据）和 `ConfigScan`（配置列表）；配置主题为 `Log:<dir>`（日志）、`State:<dir>`（任务状态）、`ConfigArg:<dir>`（配置项）、`EventConfig:<dir>`（事件配置）、`Panels:<dir>`（面板 schema：panels/groups/fields，options 由后端按 server_mode 解析）。注册入口在 `server/app.py`，面板定义在 `server/panels.py`。
 - 设备调用：`Meta.autosearch_adb()`（刷新已连接设备）返回在线设备序列号列表；`Meta.connect_adb({host, port})`（连接手填地址或序列号）返回 `{"serial": "...", "state": "device"}`。二者不扫描模拟器进程。
 - 配置列表的 `add/delete/rename`（新建、删除及显示名称修改）、配置项的 `set`（单项写入）与 `set_sweep`（mainPriority/hardPriority 扫荡串，校验并同步 unfinished_*_tasks）、事件的 `set_event/enable_all/refresh_all`（修改、批量启用及刷新时间）、任务的 `start/stop/run_task`（启动、停止及运行单项任务）、资产的 `Assets:<dir>.get`（主页资产条 2s 轮询）。修改后推送相应主题；设备查询和连接只返回调用结果。
-- 更新与帮助是全局页：Meta.update_get（读取版本与更新设置）始终返回二开版本及固定上游基准，等待连接成功后加载。桌面安装版使用桌面更新库；普通浏览器保留旧源码仓库与提交查询设置，依赖 setup.toml（旧启动器配置）。镜像酱凭证与测试接口已移除；提交查询只接受自动选择及现有源码平台选项。Meta.help_list/help_content（帮助文档）仍从内置文档读取。
+- 更新与帮助是全局页：Meta.update_get（读取版本与更新设置）始终返回二开版本及项目元信息中的上游记录，等待连接成功后加载。桌面安装版使用桌面更新库；普通浏览器保留旧源码仓库与提交查询设置，依赖 setup.toml（旧启动器配置）。镜像酱凭证与测试接口已移除；提交查询只接受自动选择及现有源码平台选项。Meta.help_list/help_content（帮助文档）仍从内置文档读取。
 - `Meta.webui_get/webui_save`（网页设置读取与保存）返回已保存值、当前监听值和桌面端口覆盖标记；保存后重启生效，不自动打断任务。源码与桌面读取同一配置结构，配置位置由 `YAB_CONFIG_DIR`（配置根目录）或默认目录决定。
 - `server/security.py` 默认只允许本机访问。监听其他地址前需要设置 `BAAS_WEBUI_TOKEN`（网页访问密码环境变量）；设置后本机也要登录，密码不写入源码或项目配置。
 - 浏览器通过登录会话访问，并检查实时连接的来源；本机开发代理的来源与实际访问端口需要一致。原生客户端可使用 Bearer（持有者令牌）请求头。会话仅保存在服务进程中，重启后需要重新登录。
