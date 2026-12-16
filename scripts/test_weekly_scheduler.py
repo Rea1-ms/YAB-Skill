@@ -30,6 +30,8 @@ class FakeTask:
         self.ready = threading.Event()
 
     def init_all_data(self):
+        if self.wire.modern:
+            self.device_signal.emit(self.wire.restore_device)
         self.wire.hub.log(TARGET, 1, weekly.INIT)
         self.wire.hub.log(TARGET, 1, f"Device connected: {DEVICE}")
         return True
@@ -52,6 +54,8 @@ class Wire:
         self.out = deque()
         self.calls = []
         self.controls = []
+        self.modern = False
+        self.restore_device = DEVICE
         self.real = self.closing = False
         self.frames = []
         self.pushes = []
@@ -153,7 +157,12 @@ class Wire:
     def recv(self, timeout):
         if not self.out:
             raise TimeoutError
-        return self.out.popleft()
+        raw = self.out.popleft()
+        msg = json.loads(raw)
+        if not self.modern and msg["t"].startswith("State:") and msg.get("o") == "full":
+            msg["v"].pop("runtime_device", None)
+            return json.dumps(msg)
+        return raw
 
 
 class Tests(unittest.TestCase):
@@ -189,7 +198,7 @@ class Tests(unittest.TestCase):
     def normal(self):
         with self.audit() as check:
             self.assertEqual(check(), DEVICE)
-            self.assertEqual(self.w.service.states[TARGET], weekly.OFF)
+            self.assertEqual({k: self.w.service.states[TARGET][k] for k in weekly.OFF}, weekly.OFF)
             self.assertFalse(self.w.service.workers[TARGET].is_alive())
         self.assertEqual(self.w.calls, ["stop", "start"])
         self.assertTrue(self.w.service.states[TARGET]["running"])
@@ -623,6 +632,175 @@ class Tests(unittest.TestCase):
             self.fail("device access")
         self.assertEqual(self.w.calls, ["stop"])
 
+    def modern(self, serial=DEVICE):
+        self.w.modern = True
+        self.w.service.states[TARGET]["runtime_device"] = serial
+
+    def truncate(self):
+        log = self.w.hub.log_cache[TARGET]
+        for _ in range(3):
+            log.popleft()
+        log.extendleft([{"m": "old", "t": 1, "l": 1}] * (500 - len(log)))
+
+    def test_runtime_device_first_read_after_rollover(self):
+        self.modern()
+        self.truncate()
+        self.w.real_queue()
+        row = weekly.Session(self.w).refresh()[TARGET]
+        self.assertEqual(row["serial"], DEVICE)
+        self.assertTrue(row["idle_evidence"])
+        self.assertEqual(self.w.calls, [])
+
+    def test_new_subscription_after_success_without_connection_history(self):
+        self.w.finish()
+        self.w.modern = True
+        self.w.service.start(TARGET)
+        self.assertTrue(self.w.service.threads[TARGET].ready.wait(1))
+        self.assertTrue(any(frame["t"] == "State:sample" and frame["v"].get("runtime_device") == DEVICE
+                            for frame in map(json.loads, self.w.pushes)))
+        for i in range(500):
+            self.w.hub.log(TARGET, 1, f"action {i}")
+        row = weekly.Session(self.w).refresh()[TARGET]
+        self.assertEqual(row["serial"], DEVICE)
+        self.assertFalse(row["idle_evidence"])
+        self.assertEqual(row["mode"], "未知")
+
+    def test_runtime_device_binding_reverted_while_checking(self):
+        self.modern()
+        self.w.real_queue()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.w.hub.push("ConfigArg:sample", "full", dict(self.w.cfg, adbPort="5556"))
+            self.w.hub.push("ConfigArg:sample", "full", self.w.cfg)
+            self.w.run(asyncio.sleep(0))
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_runtime_device_malformed_push_prevents_restore(self):
+        self.modern()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.w.out.append(json.dumps({"t": "State:sample", "o": "full",
+                                          "v": dict(weekly.OFF, runtime_device=DEVICE)}))
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_runtime_device_stop_and_restore_after_rollover(self):
+        self.modern()
+        self.truncate()
+        self.w.real_queue()
+        self.normal()
+        self.assertEqual(self.w.service.get_state(TARGET)["runtime_device"], DEVICE)
+
+    def invalid_runtime_device(self, value):
+        self.modern(value)
+        self.blocked()
+
+    def test_runtime_device_null_on_read_only(self):
+        self.modern(None)
+        row = weekly.Session(self.w).refresh()[TARGET]
+        self.assertIsNone(row["serial"])
+        self.assertFalse(row["idle_evidence"])
+
+    def test_runtime_device_other_conflict_during_check(self):
+        self.modern()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.w.service.states["other"] = dict(ON, runtime_device=DEVICE)
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_runtime_device_empty_during_check_does_not_restore(self):
+        self.modern()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.w.service.states["other"] = dict(ON, runtime_device=None)
+            self.w.hub.log("other", 1, "Device connected: 192.0.2.2:5555")
+            self.w.hub.log("other", 1, weekly.START)
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_runtime_device_other_after_rollover(self):
+        self.modern()
+        self.other_running()
+        self.w.service.states["other"]["runtime_device"] = "192.0.2.2:5555"
+        self.w.hub.log_cache["other"].popleft()
+        self.normal()
+
+    def test_runtime_device_wrong_after_restart(self):
+        self.modern()
+        self.w.restore_device = "192.0.2.2:5555"
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.assertEqual(check(), DEVICE)
+        self.assertEqual(self.w.calls, ["stop", "start"])
+
+    def test_runtime_device_excludes_old_run_conflicts(self):
+        self.modern()
+        log = self.w.hub.log_cache[TARGET]
+        log.extendleft([dict(log[0], m=f"Device connected: 192.0.2.{i}:5555") for i in (2, 3)])
+        self.normal()
+
+    def test_runtime_device_current_conflict(self):
+        self.modern()
+        self.w.hub.log_cache[TARGET][1]["m"] = "Device connected: 192.0.2.2:5555"
+        self.blocked()
+
+    def test_runtime_device_binding_changed_without_logs(self):
+        self.modern()
+        self.truncate()
+        self.w.cfg["adbIP"] = "192.0.2.2"
+        self.blocked(device="192.0.2.2:5555")
+
+    def test_runtime_device_target_changed(self):
+        self.modern()
+        self.truncate()
+        self.blocked(device="192.0.2.2:5555")
+
+    def test_runtime_device_other_occupies_target(self):
+        self.modern()
+        self.other_running()
+        self.w.service.states["other"]["runtime_device"] = DEVICE
+        self.blocked()
+
+    def test_runtime_device_transient_change(self):
+        self.modern()
+
+        def hook(n):
+            if n == 2:
+                for value in (None, DEVICE):
+                    self.w.out.append(json.dumps({"t": "State:sample", "o": "full",
+                                                  "v": dict(ON, runtime_device=value)}))
+        self.w.hook = hook
+        self.blocked()
+
+    def test_runtime_device_downgrade(self):
+        self.modern()
+        self.w.hook = lambda n: setattr(self.w, "modern", n == 1)
+        self.blocked()
+
+    def test_runtime_device_empty_after_restart(self):
+        self.modern()
+        self.w.restore_device = None
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.assertEqual(check(), DEVICE)
+        self.assertEqual(self.w.calls, ["stop", "start"])
+
+    def test_runtime_device_stale_while_stopped(self):
+        self.modern()
+        self.w.finish()
+        self.modern()
+        self.blocked()
+
+    def test_runtime_device_log_gap_without_connect_line(self):
+        self.modern()
+        self.truncate()
+
+        def hook(n):
+            if n == 2:
+                self.w.hub.log_cache[TARGET][0] = {"m": "replacement", "t": 2}
+        self.w.hook = hook
+        self.blocked()
+
     def test_truncated_on_first_read(self):
         self.w.real_queue()
         log = self.w.hub.log_cache[TARGET]
@@ -1020,6 +1198,10 @@ class ReferenceTests(unittest.TestCase):
         if order == "after":
             push(first + length)
         snapshot()
+
+
+for index, value in enumerate((None, "", "auto", "192.0.2.1:0001", [], False, 5555, "192.0.2.2:5555")):
+    setattr(Tests, f"test_invalid_runtime_device_{index}", partialmethod(Tests.invalid_runtime_device, value))
 
 
 for refresh in (4, 6):

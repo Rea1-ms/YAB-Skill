@@ -38,12 +38,34 @@ def address(cfg):
     host, port = cfg["adbIP"], cfg["adbPort"]
     if cfg["server"] not in ("官服", "B服", "国际服", "国际服青少年", "韩国ONE", "日服"):
         return None
+    return network_address(host, port)
+
+
+def network_address(host, port):
     try:
         if str(ipaddress.IPv4Address(host)) == host and str(int(port)) == port and 0 < int(port) <= 65535:
             return f"{host}:{port}"
     except (ValueError, TypeError):
         pass
     return None
+
+
+def stopped(state):
+    return state == OFF or state == dict(OFF, runtime_device=None)
+
+
+def validate_state(state):
+    require(type(state["running"]) is bool and isinstance(state["waiting"], list)
+            and all(isinstance(name, str) for name in state["waiting"])
+            and isinstance(state["current"], str)
+            and (state["button"] == "停止" if state["running"] else stopped(state)),
+            "状态字段矛盾")
+    serial = state.get("runtime_device")
+    if serial is not None:
+        require(isinstance(serial, str), "运行设备格式异常")
+        host, _, port = serial.partition(":")
+        require(network_address(host, port) == serial,
+                "运行设备不是规范的网络地址")
 
 
 def connected(msg):
@@ -57,11 +79,11 @@ def connected(msg):
 def evidence(log):
     """Only use visible evidence since the most recent initialization or stop."""
     kind, returned, serial = "未知", 0, None
-    for entry in log:
+    # Older runs may include legitimate device changes. Ignore the entire prefix.
+    boundary = next((i for i in range(len(log) - 1, -1, -1) if log[i]["m"] in (INIT, STOP)), -1)
+    for entry in log[boundary + 1:]:
         msg = entry["m"]
-        if msg == INIT or msg == STOP:
-            kind, returned, serial = "未知", 0, None
-        elif (found := connected(msg)) is not None:
+        if (found := connected(msg)) is not None:
             require(serial in (None, found), "同一运行出现矛盾的设备记录")
             serial = found
         elif msg.startswith("Run task: "):
@@ -175,6 +197,7 @@ class Session:
         self.seq = 0
         self.data = {}
         self.changes = []
+        self.runtime_protocol = None
         self.proofs = {}
         self.logs = {}
         self.receive({"Meta", "ConfigScan"})
@@ -237,6 +260,16 @@ class Session:
             elif op == "full":
                 if t.startswith("Log:"):
                     self.log_snapshot(t, v)
+                elif t.startswith("State:"):
+                    validate_state(v)
+                    modern = "runtime_device" in v
+                    require(self.runtime_protocol in (None, modern), "运行设备协议变化")
+                    self.runtime_protocol = modern
+                    old = self.data.get(t)
+                    if modern and old and old["running"] and v["running"] and old["runtime_device"]:
+                        require(v["runtime_device"] == old["runtime_device"] or
+                                (v["current"] == "正在停止" and v["runtime_device"] is None),
+                                "运行设备证据变化")
                 pending.discard(t)
                 if t in self.data and v != self.data[t]:
                     self.changes.append((t, v))
@@ -261,20 +294,22 @@ class Session:
         for d in self.dirs:
             row = rows[d] = {k: self.data[f"{k}:{d}"] for k in TOPICS}
             st = row["State"]
-            require(type(st["running"]) is bool and isinstance(st["waiting"], list)
-                    and all(isinstance(name, str) for name in st["waiting"])
-                    and isinstance(st["current"], str)
-                    and (st["button"] == "停止" if st["running"] else st == OFF),
-                    "状态字段矛盾")
             kind, _, serial = evidence(row["Log"])
             row["mode"] = kind if st["running"] else "已停"
             row["device"] = address(row["ConfigArg"])
             row["server"] = row["ConfigArg"]["server"]
+            topic = f"Log:{d}"
             if not st["running"]:
-                self.proofs.pop(f"Log:{d}", None)
-            row["serial"] = self.proofs.get(f"Log:{d}") if st["running"] else None
-            if st["running"] and serial:
-                require(serial == row["serial"], "日志与当前设备证据不一致")
+                self.proofs.pop(topic, None)
+            proof = self.proofs.get(topic)
+            row["serial"] = st.get("runtime_device", proof)
+            if not self.runtime_protocol and st["running"] and serial:
+                require(serial == proof, "日志与当前设备证据不一致")
+            if row["serial"]:
+                require(serial in (None, row["serial"]) and proof in (None, row["serial"]),
+                        "日志与当前设备证据不一致")
+                # Require continuous logs even when the initial window lacked a connect line.
+                self.proofs[topic] = row["serial"]
             row["idle_evidence"] = idle(row)
         return rows
 
@@ -299,6 +334,7 @@ class Audit:
         self.baseline = None
         self.protected = None
         self.takeover = False
+        self.read_failed = False
 
     def detect_takeover(self):
         changed = []
@@ -323,6 +359,15 @@ class Audit:
             raise Unsafe("停止期间发生配置或计划变动，按接管处理")
 
     def read(self):
+        try:
+            return self._read()
+        except Exception:
+            # A failed read cannot be retried implicitly by the cleanup path.
+            self.read_failed = True
+            raise
+
+    def _read(self):
+        require(not self.read_failed, "本轮读取已失败，停止操作")
         rows = self.session.refresh()
         if self.protected is not None:
             self.detect_takeover()
@@ -350,6 +395,15 @@ class Audit:
             if topic == "ConfigArg:" + self.profile:
                 require((value["name"], value["server"], value["then"], address(value)) == identity,
                         "设备或配置身份变化")
+            if topic.startswith("State:") and value["running"] and "runtime_device" in value:
+                actual = value["runtime_device"]
+                if topic == self.state:
+                    require(actual == self.device or
+                            (actual is None and value["current"] in ("初始化", "正在停止")),
+                            "目标设备推送与预期不符")
+                else:
+                    require(actual and actual == rows[topic.partition(":")[2]]["device"] != self.device,
+                            "其他配置运行设备变化")
             if topic.startswith("State:") and topic != self.state and value["running"]:
                 other = rows[topic.split(":", 1)[1]]
                 require(other["serial"] and other["serial"] == other["device"] != self.device,
@@ -408,11 +462,11 @@ class Audit:
         while True:
             row = self.read()
             states = [v for t, v in self.session.changes if t == self.state]
-            require(all(v == OFF or v["current"] == "正在停止" for v in states),
+            require(all(stopped(v) or v["current"] == "正在停止" for v in states),
                     "临停期间有新任务或用户接管")
-            if row["State"] == OFF:
+            if stopped(row["State"]):
                 log = row["Log"]
-                require(states and states[0]["current"] == "正在停止" and states[-1] == OFF
+                require(states and states[0]["current"] == "正在停止" and stopped(states[-1])
                         and log and log[-1]["m"] == STOP and log[:-1] == before["Log"][-499:]
                         and row["ConfigArg"] == before["ConfigArg"]
                         and row["EventConfig"] == before["EventConfig"],
@@ -431,7 +485,7 @@ class Audit:
         row = self.read()
         if row["mode"] == "调度":
             raise Unsafe("调度已由外部启动，不重复启动")
-        require(row["State"] == OFF, "已运行或用户接管，不重复启动")
+        require(stopped(row["State"]), "已运行或用户接管，不重复启动")
         require(row == self.baseline and not any(t.endswith(":" + self.profile)
                                                 for t, _ in self.session.changes),
                 "检测到接管、配置或日志变化，停止操作")
@@ -454,6 +508,7 @@ class Audit:
                     and row["mode"] != "单次", "恢复失败或用户接管")
             if row["mode"] == "调度" and any(e["m"] == START and e["t"] >= self.baseline["Log"][-1]["t"]
                                            for e in row["Log"]):
+                require(row["serial"] == self.device, "启动后未确认运行设备")
                 time.sleep(SETTLE)
                 again = self.read()
                 require(again["mode"] == "调度" and again["serial"] == self.device
@@ -528,9 +583,10 @@ def weekly(*, profile, device, authorized=False, port=22267, timeout=1800):
                     require(not failures, "证据保存失败")
                     yield audit.check
                 finally:
-                    if audit.takeover:
-                        raise Unsafe("检测到接管，不再自动启动")
-                    if audit.owned:
+                    if audit.read_failed:
+                        if sys.exc_info()[0] is None:
+                            raise Unsafe("本轮读取已失败，不再自动启动")
+                    elif audit.owned:
                         with defer_interrupt():
                             audit.restore()
                     elif audit.baseline is not None:
