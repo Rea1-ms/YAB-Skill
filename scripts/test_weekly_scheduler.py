@@ -279,7 +279,28 @@ class Tests(unittest.TestCase):
         self.w.service.states[TARGET]["mode"] = "single"
         self.blocked()
 
-    def other_running(self):
+    def other_running(self, *, legacy=False):
+        if legacy:
+            # Older servers can still be running during a weekly check. Reproduce
+            # their snapshot/add overlap and lack of row IDs in the wire fixture.
+            hub = self.w.hub
+            subscribe = hub.subscribe
+
+            def legacy_log(config, level, message):
+                entry = {"l": level, "m": message, "t": time.time()}
+                with hub._log_lock:
+                    hub.log_cache.setdefault(config, deque(maxlen=500)).append(entry)
+                hub.push(f"Log:{config}", "add", entry)
+
+            async def legacy_subscribe(ws, topic):
+                if not topic.startswith("Log:"):
+                    return await subscribe(ws, topic)
+                with hub._log_lock:
+                    rows = list(hub.log_cache.get(topic[4:], ()))
+                hub._register(ws, topic)
+                await ws.send_text(json.dumps({"t": topic, "o": "full", "v": rows}))
+
+            hub.log, hub.subscribe = legacy_log, legacy_subscribe
         self.w.service.states["other"] = dict(ON, current="单次")
         self.w.hub.log("other", 1, "Device connected: 192.0.2.2:5555")
         self.w.hub.log("other", 1, "Run task: test")
@@ -287,7 +308,7 @@ class Tests(unittest.TestCase):
         self.w.real_queue()
 
     def overlap(self, refresh, count=1, *, rollover=False):
-        self.other_running()
+        self.other_running(legacy=True)
         other_state = self.w.service.states["other"].copy()
         other_cfg = self.w.other.copy()
         cache = self.w.hub.log_cache["other"]
@@ -318,8 +339,8 @@ class Tests(unittest.TestCase):
         return Path(line.removeprefix("周检记录 ")).read_text(encoding="utf-8")
 
     def split_queue(self, refresh, count, cut, *, one_per_reply=False, identical=False, hold_snapshots=0):
-        """Pause real Hub.log between cache append and push; never edit the frames."""
-        self.other_running()
+        """Pause the legacy producer between cache append and push without editing frames."""
+        self.other_running(legacy=True)
         hub = self.w.hub
         cache = hub.log_cache["other"]
         if count > 2:
@@ -563,7 +584,7 @@ class Tests(unittest.TestCase):
         self.assertIn("接管告警", self.journal())
 
     def test_split_snapshot_corrects_actual_duplicate(self):
-        self.other_running()
+        self.other_running(legacy=True)
         session = weekly.Session(self.w)
         hub = self.w.hub
         cache = hub.log_cache["other"]
@@ -587,7 +608,7 @@ class Tests(unittest.TestCase):
         self.overlap(4, count=4, rollover=True)
 
     def test_overlap_identical_rows_and_new_repeats(self):
-        self.other_running()
+        self.other_running(legacy=True)
         session = weekly.Session(self.w)
         session.refresh()
         hub = self.w.hub
@@ -632,7 +653,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(result[name]["Log"][-1]["m"], "parallel")
 
     def test_overlap_unchanged_snapshot_does_not_consume_repeat(self):
-        self.other_running()
+        self.other_running(legacy=True)
         session = weekly.Session(self.w)
         hub = self.w.hub
         session.refresh()
@@ -646,7 +667,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(session.refresh()["other"]["Log"][-2:], [prior, prior])
 
     def test_overlap_nonprefix_preserved(self):
-        self.other_running()
+        self.other_running(legacy=True)
         session = weekly.Session(self.w)
         hub = self.w.hub
         subscribe = hub.subscribe
@@ -684,6 +705,27 @@ class Tests(unittest.TestCase):
             await subscribe(ws, topic)
         self.w.hub.subscribe = interleave
         self.blocked()
+
+    def test_current_log_snapshot_boundary(self):
+        self.other_running(legacy=False)
+        hub = self.w.hub
+        subscribe = hub.subscribe
+
+        async def interleave(ws, topic):
+            if topic == "Log:other" and self.w.refresh == 2:
+                with patch.object(time, "time", return_value=time.time()):
+                    hub.log("other", 1, "repeat")
+                    hub.log("other", 1, "repeat")
+            await subscribe(ws, topic)
+
+        hub.subscribe = interleave
+        self.normal()
+        logs = [m for m in self.w.frames if m["t"] == "Log:other"]
+        self.assertFalse(any(m["o"] == "add" for m in logs))
+        rows = [r for r in logs[-1]["v"] if r["m"] == "repeat"]
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(rows[0]["id"], rows[1]["id"])
+        self.assertEqual(self.w.controls, [("State:sample", "stop"), ("State:sample", "start")])
 
     def test_real_queue_normal(self):
         self.w.real_queue()
