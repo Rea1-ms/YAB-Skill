@@ -50,11 +50,30 @@ def network_address(host, port):
     return None
 
 
+RUN_FIELDS = {"mode", "run_id", "started_at", "ended_at", "exit_code"}
+
+
 def stopped(state):
+    state = {k: v for k, v in state.items() if k not in RUN_FIELDS}
     return state == OFF or state == dict(OFF, runtime_device=None)
 
 
 def validate_state(state):
+    if RUN_FIELDS.intersection(state):
+        require(RUN_FIELDS <= state.keys() and "runtime_device" in state, "运行信息不完整")
+        if state["run_id"] is None:
+            require(stopped(state) and all(state[k] is None for k in RUN_FIELDS), "未运行状态异常")
+        else:
+            start, end = state["started_at"], state["ended_at"]
+            require(isinstance(state["run_id"], str) and state["run_id"].strip()
+                    and state["mode"] in ("scheduler", "single")
+                    and type(start) in (int, float) and math.isfinite(start) and start > 0,
+                    "运行编号、模式或时间异常")
+            if state["running"]:
+                require(end is None and state["exit_code"] is None, "运行中已有终态")
+            else:
+                require(type(end) in (int, float) and math.isfinite(end) and end >= start
+                        and type(state["exit_code"]) is int, "退出证据不完整")
     require(type(state["running"]) is bool and isinstance(state["waiting"], list)
             and all(isinstance(name, str) for name in state["waiting"])
             and isinstance(state["current"], str)
@@ -115,6 +134,8 @@ def idle(row):
         return False
     # heartbeat emits 暂无任务 BEFORE to_main_page and the final resource read.
     now = time.time()
+    if returned < state.get("started_at", 0):
+        return False
     if not returned <= cfg["pyroxene"]["time"] <= now or not log[-1]["t"] <= now - 3:
         return False
     if cfg["then"] == "关闭游戏":
@@ -198,6 +219,7 @@ class Session:
         self.data = {}
         self.changes = []
         self.runtime_protocol = None
+        self.identity_protocol = None
         self.proofs = {}
         self.bindings = {}  # directory -> binding observations before the next read barrier
         self.logs = {}
@@ -292,6 +314,9 @@ class Session:
                         self.bindings.setdefault(directory, set()).add(bound)
                 elif t.startswith("State:"):
                     validate_state(v)
+                    identity = "run_id" in v
+                    require(self.identity_protocol in (None, identity), "运行编号协议变化")
+                    self.identity_protocol = identity
                     modern = "runtime_device" in v
                     require(self.runtime_protocol in (None, modern), "运行设备协议变化")
                     self.runtime_protocol = modern
@@ -307,9 +332,9 @@ class Session:
             else:
                 raise Unsafe("收到未知状态或服务变化")
 
-    def rpc(self, topic, fn, pending=None):
+    def rpc(self, topic, fn, pending=None, params=None):
         self.seq += 1
-        self.ws.send(json.dumps({"t": topic, "o": "rpc", "f": fn, "v": {}, "i": self.seq}))
+        self.ws.send(json.dumps({"t": topic, "o": "rpc", "f": fn, "v": params or {}, "i": self.seq}))
         return self.receive(pending or set(), topic)
 
     def refresh(self):
@@ -324,6 +349,10 @@ class Session:
             row = rows[d] = {k: self.data[f"{k}:{d}"] for k in TOPICS}
             st = row["State"]
             kind, _, serial = evidence(row["Log"])
+            if self.identity_protocol and st["running"]:
+                claimed = "调度" if st["mode"] == "scheduler" else "单次"
+                require(kind in ("未知", claimed), "运行模式与日志矛盾")
+                kind = claimed
             row["mode"] = kind if st["running"] else "已停"
             row["device"] = address(row["ConfigArg"])
             row["server"] = row["ConfigArg"]["server"]
@@ -366,6 +395,8 @@ class Audit:
         self.protected = None
         self.takeover = False
         self.read_failed = False
+        self.expected = None
+        self.attempted = False
 
     def detect_takeover(self):
         changed = []
@@ -409,6 +440,12 @@ class Audit:
             self.previous = view
         require(self.profile in rows, "没有完全匹配的配置目录")
         row = rows[self.profile]
+        if self.session.identity_protocol:
+            for state in [v for t, v in self.session.changes if t == self.state] + [row["State"]]:
+                key = state["run_id"], state["mode"], state["started_at"]
+                if self.expected is None:
+                    self.expected = key
+                require(key == self.expected, "运行已被接管")
         for d, item in rows.items():
             if item["State"]["running"]:
                 require(item["device"] and item["serial"] in (None, item["device"]),
@@ -484,7 +521,17 @@ class Audit:
 
     def control(self, action):
         self.record("请求", action=action, profile=self.profile, id=self.session.seq + 1)
-        require(self.session.rpc(self.state, action) is None, "控制回执异常")
+        if self.expected is None:
+            require(self.session.rpc(self.state, action) is None, "控制回执异常")
+        else:
+            old = self.expected[0]
+            result = self.session.rpc(self.state, action, params={"run_id": old})
+            if action == "stop":
+                require(result == old, "临停回执不属于原运行")
+            else:
+                require(isinstance(result, str) and result.strip() and result != old, "未确认新运行")
+                self.restored_id = result
+                self.expected = None
         self.record("回执", action=action, id=self.session.seq)
 
     def stop(self, before):
@@ -500,6 +547,7 @@ class Audit:
             require(all(stopped(v) or v["current"] == "正在停止" for v in states),
                     "临停期间有新任务或用户接管")
             if stopped(row["State"]):
+                require(self.expected is None or row["State"]["exit_code"] == 130, "未确认临停退出码")
                 log = row["Log"]
                 require(states and states[0]["current"] == "正在停止" and stopped(states[-1])
                         and log and log[-1]["m"] == STOP and log[:-1] == before["Log"][-499:]
@@ -533,15 +581,19 @@ class Audit:
         return self.device
 
     def restore(self):
+        require(self.owned and not self.attempted, "没有恢复权或已经尝试")
+        self.attempted = True
         self.confirm_off()
         self.protected = None
         self.control("start")
         end = time.monotonic() + 60
         while True:
             row = self.read()
+            require(self.expected is None or self.expected[:2] == (self.restored_id, "scheduler"),
+                    "恢复回执与实际运行不符")
             require(row["State"]["running"] and row["State"]["current"] != "正在停止"
                     and row["mode"] != "单次", "恢复失败或用户接管")
-            if row["mode"] == "调度" and any(e["m"] == START and e["t"] >= self.baseline["Log"][-1]["t"]
+            if row["mode"] == "调度" and any(e["m"] == START and e["t"] >= max(row["State"].get("started_at", 0), self.baseline["Log"][-1]["t"])
                                            for e in row["Log"]):
                 require(row["serial"] == self.device, "启动后未确认运行设备")
                 time.sleep(SETTLE)

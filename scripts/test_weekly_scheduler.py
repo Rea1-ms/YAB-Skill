@@ -54,6 +54,7 @@ class Wire:
         self.out = deque()
         self.calls = []
         self.controls = []
+        self.identity = False
         self.modern = False
         self.restore_device = DEVICE
         self.real = self.closing = False
@@ -134,7 +135,9 @@ class Wire:
         control = msg["o"] == "rpc" and msg["t"].startswith("State:")
         if control:
             action = msg["f"]
-            assert msg["t"] == "State:sample" and msg["v"] == {}
+            assert msg["t"] == "State:sample"
+            expected = self.service.get_state(TARGET).get("run_id")
+            assert msg["v"] == ({"run_id": expected} if self.identity else {})
             self.calls.append(action)
             self.controls.append((msg["t"], action))
             if self.fault == "reject-" + action:
@@ -165,8 +168,11 @@ class Wire:
             raise TimeoutError
         raw = self.out.popleft()
         msg = json.loads(raw)
-        if not self.modern and msg["t"].startswith("State:") and msg.get("o") == "full":
-            msg["v"].pop("runtime_device", None)
+        if not self.identity and msg["t"].startswith("State:") and msg.get("o") == "full":
+            for key in ("mode", "started_at", "ended_at", "exit_code", "run_id"):
+                msg["v"].pop(key, None)
+            if not self.modern:
+                msg["v"].pop("runtime_device", None)
             return json.dumps(msg)
         return raw
 
@@ -208,6 +214,70 @@ class Tests(unittest.TestCase):
             self.assertFalse(self.w.service.workers[TARGET].is_alive())
         self.assertEqual(self.w.calls, ["stop", "start"])
         self.assertTrue(self.w.service.states[TARGET]["running"])
+
+    def identity(self):
+        self.w.modern = self.w.identity = True
+        self.w.service.states[TARGET].update(runtime_device=DEVICE, run_id="first", mode="scheduler",
+                                             started_at=time.time()-30, ended_at=None, exit_code=None)
+
+    def test_identity_round_trip(self):
+        self.identity()
+        self.normal()
+        self.assertNotEqual(self.w.service.states[TARGET]["run_id"], "first")
+
+    def test_identity_already_stopped(self):
+        self.identity()
+        self.test_already_stopped()
+
+    def test_identity_single(self):
+        self.identity()
+        self.w.service.states[TARGET]["mode"] = "single"
+        self.test_single()
+
+    def test_identity_user_restart(self):
+        self.identity()
+        self.test_user_start_then_stop()
+
+    def test_identity_restore_wrong_ack(self):
+        self.identity()
+        handler = self.w.hub.rpc_handlers["State", "start"]
+        def stale(*args):
+            handler(*args)
+            return "stale"
+        self.w.hub.rpc_handlers["State", "start"] = stale
+        with self.assertRaises(weekly.Unsafe), self.audit():
+            pass
+        self.assertEqual(self.w.calls, ["stop", "start"])
+
+    def test_identity_stop_wrong_ack(self):
+        self.identity()
+        self.w.hub.rpc_handlers["State", "stop"] = lambda *_: "wrong"
+        with self.assertRaises(weekly.Unsafe), self.audit():
+            pass
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_identity_previous_return_is_not_idle(self):
+        self.identity()
+        self.w.service.states[TARGET]["started_at"] = time.time()
+        self.blocked(timeout=0.05)
+
+    def test_identity_takeover(self):
+        self.identity()
+        def change(n):
+            if n == 2:
+                self.w.service.states[TARGET]["run_id"] = "other"
+        self.w.hook = change
+        self.blocked()
+
+    def test_identity_incomplete(self):
+        self.identity()
+        del self.w.service.states[TARGET]["run_id"]
+        self.blocked()
+
+    def test_identity_mode_conflict(self):
+        self.identity()
+        self.w.service.states[TARGET]["mode"] = "single"
+        self.blocked()
 
     def other_running(self):
         self.w.service.states["other"] = dict(ON, current="单次")
@@ -674,8 +744,13 @@ class Tests(unittest.TestCase):
     def rename(self, directory, name):
         cfg = self.w.cfg if directory == TARGET else self.w.other
         with patch("core.config.config_set.ConfigSet") as config:
-            config.return_value.set.side_effect = cfg.__setitem__
-            self.w.service.config_rename(directory, name)
+            def save(values, *, expected):
+                self.assertEqual(expected, cfg.get("_revision", "initial"))
+                cfg.update(values, _revision=name)
+                return name
+            config.return_value.set_fields.side_effect = save
+            result = self.w.service.config_rename(directory, name, cfg.get("_revision", "initial"))
+            self.assertEqual(result["type"], "ack")
             config.assert_called_once_with(directory)
         self.w.run(asyncio.sleep(0))
 
