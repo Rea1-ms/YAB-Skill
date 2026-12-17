@@ -126,6 +126,7 @@ Alasio（框架参考）和 StarRailCopilot（设备方法参考）仅供只读�
 - **配置路径校验**：服务入口统一使用 `config_path()`，解析后的目录必须直接位于配置根目录下；默认配置的大小写别名也不能删除。不要绕过校验直接拼接用户输入。
 - **通用设备判断**：设备列表来自 ADB（安卓调试连接）的实际在线状态；连接返回文字不能代替状态检查。MuMu（模拟器）端口判断只用于本机回环地址，不能据远程端口推断模拟器或改写远程地址。
 - **Logger 信号约定 `.emit(level, message)`**（level 1=INFO 2=WARNING 3=ERROR 4=CRITICAL，core/utils.py Logger.__out__）：传普通回调要包一层带 emit 的适配器（server/service.py `_Signal`）。
+- 排查换日、识别子进程或资源修复时，先读[进程启动与配置生效时机](references/architecture.md)，用隔离端口和本地临时仓库复现，避开在用服务。
 - **OCR（文字识别）就绪状态**：后台初始化完成后以 `Main.ready` 为准；已有识别客户端对象不代表成功。失败写入 `init_error`，网页保留未就绪状态并显示错误，只有成功后才允许启动及自动运行配置。源码启动可准备识别服务；完整发行使用内置程序和模型，缺失时明确失败。`core/ocr/baas_ocr_client/bin` 是被忽略的嵌入仓库。
 - **MaaTouch**：单文件 dex（src/maatouch_bin/maatouch，跨 ABI）push 到 /data/local/tmp 后 `CLASSPATH=... app_process / com.shxyke.MaaTouch.App` 以 `d.shell(..., stream=True)` 拿 socket；握手两行 `^ <contacts> <max_x> <max_y> <pressure>` 与 `$ <pid>`；指令文本同 minitouch（d/m/u/c/r/w + \n）；`recv(0)` 不确认动作完成；发送、重连重发和按动作时长等待都在同一把锁内，长按和滑动须等完设备端等待，再加 50 毫秒余量。
 - **adb_nc（网络回传截图）的像素格式**：安卓系统截图经网络回连，按头部格式1、2、5分别处理；1、2是红绿蓝及透明度或占位通道，5是蓝绿红及透明度，统一转为项目内部蓝绿红顺序。兼容12、16字节头，从尾部提取像素并校验长度，不能一律当成蓝绿红。替换修正文件后已有用户实机恢复反馈，不能据此认定专用截图也有同样错误。
