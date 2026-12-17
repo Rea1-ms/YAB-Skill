@@ -84,6 +84,7 @@ Alasio（框架参考）和 StarRailCopilot（设备方法参考）仅供只读�
 | 加截图/控制方式 | `core/device/screenshot/<name>.py` 或 `core/device/control/<name>.py` 实现方法 → Screenshot.py/Control.py 分发 → default_config.py 的方法列表；静态配置每次启动重写，改模板才有效 |
 | 加完成动作 | `core/Baas_thread.py: handle_then()` 按中文字符串精确匹配 `config.then`；下拉选项补 server/app.py THEN_OPTIONS |
 | 加游戏任务 | module/<task>.py 写 `implement(self)` → core/Baas_thread.py func_dict 注册 → default_config.py EVENT_DEFAULT_CONFIG 加事件 |
+| 分层日志、检索导出与全局热键 | 读[日志与快捷键](references/architecture.md#日志与快捷键)和[回归隔离](references/desktop-packaging.md#回归隔离与诊断)，核对脱敏、轮转、权限与调度互斥，用模拟注册器检查关窗和退出 |
 | 改网页协议 | server/hub.py、server/app.py 与 webapp/src/lib/ws.ts 保持一致；修改配置或任务状态后推送相应主题，设备查询和连接通过调用回执返回结果 |
 | 本地验证 | 按改动选用架构参考中的启动、访问保护和设备离线回归；网页修改运行 `pnpm run verify`（格式、静态规则和类型检查）与 `pnpm build --emptyOutDir false`（保留旧产物的构建）。协议修改还需验证实际接口收发 |
 | 关窗轻量模式与页面提示 | 读 [窗口与页面提示](references/desktop-packaging.md#12-关窗轻量模式与页面提示)；区分轻量发行与页面释放，保存关窗选择，核对恢复、稳定布局及悬停到期 |
@@ -144,4 +145,4 @@ Alasio（框架参考）和 StarRailCopilot（设备方法参考）仅供只读�
 - `config/`、`error.log`、`core/ocr/baas_ocr_client/bin/`、`webapp/node_modules|dist`、开发验证环境及工具缓存均已 gitignore，勿提交。
 
 ## WebUI 功能路线（持续完善）
-面板体系已就绪：前端路由 `#/<dir>/{home,schedule,config,settings,advanced}` + 全局 `#/update`；16 个结构化面板、主页资产条（Assets 2s 轮询）、旧源码更新设置（setup.toml 配置与提交查询）、桌面安装版在线更新、帮助文档（四语言 HTML）、**多语言 i18n**（zh/en/ja/ko，侧栏语言切换器，词典+overrides 双层）与 **Electron 托盘壳及完整离线发行**（desktop/，含安装与卸载定制）均已实现；桌面发行的验证范围见对应参考。待补：全局热键（浏览器形态受限，可后续在 desktop 壳内做全局快捷键）、资产条推消息化（现为轮询）。
+面板体系已就绪：前端路由 `#/<dir>/{home,schedule,config,settings,advanced}` + 全局 `#/update`；16 个结构化面板、主页资产条（Assets 2s 轮询）、旧源码更新设置（setup.toml 配置与提交查询）、桌面安装版在线更新、帮助文档（四语言 HTML）、**多语言 i18n**（zh/en/ja/ko，侧栏语言切换器，词典+overrides 双层）与 **Electron 托盘壳及完整离线发行**（desktop/，含安装与卸载定制）均已实现；桌面发行的验证范围见对应参考。全局启停快捷键由桌面主进程按配置管理，默认关闭，普通网页隐藏入口。资产条仍按间隔查询。
