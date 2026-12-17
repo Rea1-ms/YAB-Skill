@@ -199,6 +199,7 @@ class Session:
         self.changes = []
         self.runtime_protocol = None
         self.proofs = {}
+        self.bindings = {}  # directory -> binding observations before the next read barrier
         self.logs = {}
         self.receive({"Meta", "ConfigScan"})
         self.scan = self.data["ConfigScan"]
@@ -260,6 +261,17 @@ class Session:
             elif op == "full":
                 if t.startswith("Log:"):
                     self.log_snapshot(t, v)
+                elif t.startswith("ConfigArg:"):
+                    directory = t.partition(":")[2]
+                    state = self.data.get("State:" + directory)
+                    # The very first binding can arrive before the first state.
+                    # Keep it even if another full frame immediately replaces it.
+                    if state is None or state["running"]:
+                        bound = address(v)
+                        if state is not None:
+                            actual = state.get("runtime_device", self.proofs.get("Log:" + directory))
+                            require(actual is None or bound == actual, "运行配置的绑定与实际设备不一致")
+                        self.bindings.setdefault(directory, set()).add(bound)
                 elif t.startswith("State:"):
                     validate_state(v)
                     modern = "runtime_device" in v
@@ -305,7 +317,9 @@ class Session:
             row["serial"] = st.get("runtime_device", proof)
             if not self.runtime_protocol and st["running"] and serial:
                 require(serial == proof, "日志与当前设备证据不一致")
+            bindings = self.bindings.pop(d, set())
             if row["serial"]:
+                require(all(bound == row["serial"] for bound in bindings), "运行配置的绑定与实际设备不一致")
                 require(serial in (None, row["serial"]) and proof in (None, row["serial"]),
                         "日志与当前设备证据不一致")
                 # Require continuous logs even when the initial window lacked a connect line.
@@ -543,6 +557,7 @@ def weekly(*, profile, device, authorized=False, port=22267, timeout=1800):
     path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.jsonl"
     print(f"周检记录 {path}", file=sys.stderr, flush=True)
     with path.open("x", encoding="utf-8") as journal, (folder / "weekly.lock").open("a+b") as lock:
+        audit = None
         sent = None
         failures = []
 
@@ -595,6 +610,9 @@ def weekly(*, profile, device, authorized=False, port=22267, timeout=1800):
             require(not failures, "证据保存失败，需核实恢复状态")
             record("完成")
         except BaseException as exc:
+            if sent == "stop" and audit is not None and audit.owned:
+                record("本工具尚未恢复原调度", profile=profile)
+                print("本轮已临停，工具尚未恢复原调度，请人工核对当前状态。", file=sys.stderr)
             record("异常", last_request=sent, reason=str(exc) if isinstance(exc, Unsafe) else type(exc).__name__)
             if sent and not isinstance(exc, Unsafe):
                 print("发生异常，请按本轮记录核对最终状态，不重发控制请求。", file=sys.stderr)

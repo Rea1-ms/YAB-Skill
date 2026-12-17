@@ -665,6 +665,100 @@ class Tests(unittest.TestCase):
         self.assertFalse(row["idle_evidence"])
         self.assertEqual(row["mode"], "未知")
 
+    def other_binding_frames(self, stage, modern=True, unrelated=False):
+        if modern:
+            self.modern()
+        self.other_running()
+        if modern:
+            self.w.service.states["other"]["runtime_device"] = "192.0.2.2:5555"
+
+        def inject():
+            changed = dict(self.w.other, name="显示名") if unrelated else dict(self.w.other, adbIP="192.0.2.1")
+            for cfg in (changed, self.w.other):
+                self.w.hub.push("ConfigArg:other", "full", cfg)
+            self.w.run(asyncio.sleep(0))
+
+        if stage == "first":
+            # First binding is already inconsistent. Actual state arrives later.
+            subscribe = self.w.hub.subscribe
+
+            async def first(ws, topic):
+                if topic == "ConfigArg:other" and self.w.refresh == 1:
+                    self.w.other["adbIP"] = "192.0.2.1"
+                    await subscribe(ws, topic)
+                    self.w.other["adbIP"] = "192.0.2.2"
+                    self.w.hub.push(topic, "full", self.w.other)
+                else:
+                    await subscribe(ws, topic)
+            self.w.hub.subscribe = first
+        elif stage == "second":
+            self.w.hook = lambda n: inject() if n == 2 else None
+        if unrelated:
+            self.normal()
+            return
+        allowed = False
+        try:
+            with self.audit() as check:
+                if stage in ("step", "restore"):
+                    inject()
+                if stage != "restore":
+                    check()
+                    allowed = True
+        except weekly.Unsafe:
+            pass
+        ips = [f["v"]["adbIP"] for f in self.w.frames if f["t"] == "ConfigArg:other"]
+        self.assertIn(["192.0.2.1", "192.0.2.2"], [ips[i:i + 2] for i in range(len(ips))])
+        expected = [] if stage in ("first", "second") else ["stop"]
+        self.assertEqual(self.w.calls, expected, (ips, allowed, self.w.calls))
+        self.assertFalse(allowed)
+        self.assertIn("绑定与实际设备不一致", self.journal())
+        self.assertNotIn("其他配置占用目标", self.journal())
+        if expected:
+            self.assertIn("尚未恢复", self.journal())
+            self.assertIn("尚未恢复", self.err.getvalue())
+            self.assertFalse(self.w.service.get_state(TARGET)["running"])
+
+    def test_other_binding_read_only_first_push_during_subscription(self):
+        self.modern()
+        self.other_running()
+        self.w.service.states["other"]["runtime_device"] = "192.0.2.2:5555"
+        get_config = self.w.service.provide_config_arg
+        drained = threading.Event()
+
+        def paused(directory):
+            cfg = get_config(directory)
+            if directory == "other":
+                for value in (dict(cfg, adbIP="192.0.2.1"), cfg):
+                    self.w.hub.push("ConfigArg:other", "full", value)
+                self.w.loop.call_soon_threadsafe(self.w.loop.call_soon, drained.set)
+                self.assertTrue(drained.wait(2))
+            return cfg
+
+        self.w.hub.register_provider("ConfigArg", paused)
+        with self.assertRaisesRegex(weekly.Unsafe, "绑定"):
+            weekly.Session(self.w).refresh()
+        self.assertEqual([f["v"]["adbIP"] for f in self.w.frames if f["t"] == "ConfigArg:other"],
+                         ["192.0.2.1", "192.0.2.2"])
+        self.assertEqual(self.w.calls, [])
+
+    def test_other_binding_first_snapshot(self):
+        self.other_binding_frames("first")
+
+    def test_other_binding_second_read(self):
+        self.other_binding_frames("second")
+
+    def test_other_binding_before_step(self):
+        self.other_binding_frames("step")
+
+    def test_other_binding_before_restore(self):
+        self.other_binding_frames("restore")
+
+    def test_other_binding_legacy_before_step(self):
+        self.other_binding_frames("step", modern=False)
+
+    def test_other_unrelated_update_is_safe(self):
+        self.other_binding_frames("second", unrelated=True)
+
     def test_runtime_device_binding_reverted_while_checking(self):
         self.modern()
         self.w.real_queue()
