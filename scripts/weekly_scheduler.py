@@ -201,13 +201,29 @@ class Session:
         self.proofs = {}
         self.bindings = {}  # directory -> binding observations before the next read barrier
         self.logs = {}
+        self.scan = None
         self.receive({"Meta", "ConfigScan"})
-        self.scan = self.data["ConfigScan"]
-        self.dirs = [c["dir"] for c in self.scan]
-        require(self.dirs and len({d.casefold() for d in self.dirs}) == len(self.dirs)
-                and all(d and not c.get("error") for d, c in zip(self.dirs, self.scan)),
-                "配置目录缺失、重复或不可读")
+        self.dirs = list(self.scan)
         self.topics = [f"{key}:{d}" for d in self.dirs for key in TOPICS]
+
+    def check_scan(self, entries):
+        # Validate every frame before indexing: duplicate directories must not
+        # disappear in a dict, and a later snapshot cannot undo a bad scan.
+        require(isinstance(entries, list) and entries, "配置清单为空或不可读")
+        names = {}
+        seen = set()
+        for entry in entries:
+            require(isinstance(entry, dict) and set(entry) == {"dir", "name"}
+                    and all(isinstance(v, str) and v.strip() for v in entry.values()),
+                    "配置清单含错误或未知字段")
+            directory = entry["dir"]
+            require(directory.casefold() not in seen, "配置目录重复")
+            seen.add(directory.casefold())
+            names[directory] = entry["name"]
+        if self.scan is None:
+            self.scan = names
+        require(names.keys() == self.scan.keys(), "配置目录变化")
+        return names
 
     def log_snapshot(self, topic, value):
         window = self.logs.setdefault(topic, LogWindow())
@@ -259,7 +275,9 @@ class Session:
             if op == "add" and t.startswith("Log:"):
                 self.log_push(t, v)
             elif op == "full":
-                if t.startswith("Log:"):
+                if t == "ConfigScan":
+                    v = self.check_scan(v)
+                elif t.startswith("Log:"):
                     self.log_snapshot(t, v)
                 elif t.startswith("ConfigArg:"):
                     directory = t.partition(":")[2]
@@ -300,8 +318,7 @@ class Session:
         for topic in topics:
             self.ws.send(json.dumps({"t": topic, "o": "sub"}))
         self.rpc("Meta", "webui_get", set(topics))
-        require(self.data["Meta"]["ocr_ready"] is True and self.scan == self.data["ConfigScan"],
-                "配置清单变化或服务未就绪")
+        require(self.data["Meta"]["ocr_ready"] is True, "服务未就绪")
         rows = {}
         for d in self.dirs:
             row = rows[d] = {k: self.data[f"{k}:{d}"] for k in TOPICS}
@@ -356,7 +373,8 @@ class Audit:
         for topic, value in self.session.changes:
             key, _, config = topic.partition(":")
             if topic == "ConfigScan":
-                changed.append({"topic": topic})
+                if value[self.profile] != self.session.scan[self.profile]:
+                    changed.append({"topic": topic})
             elif config == self.profile and key in ("ConfigArg", "EventConfig"):
                 change = {"topic": topic}
                 if key == "EventConfig":
@@ -401,11 +419,14 @@ class Audit:
                             "无法排除其他运行配置实际占用目标")
         require(row["device"] and row["device"] == self.device, "设备绑定不符")
         cfg = row["ConfigArg"]
+        require(cfg["name"] == self.session.scan[self.profile], "目标配置与清单名称不符")
         identity = (cfg["name"], cfg["server"], cfg["then"], self.device)
         require(identity == getattr(self, "identity", identity), "目标配置变化")
         self.identity = identity
         for topic, value in self.session.changes:
-            require(topic not in ("Meta", "ConfigScan"), "检测到服务或配置清单修改")
+            require(topic != "Meta", "检测到服务变化")
+            if topic == "ConfigScan":
+                require(value[self.profile] == self.session.scan[self.profile], "目标配置名称变化")
             if topic == "ConfigArg:" + self.profile:
                 require((value["name"], value["server"], value["then"], address(value)) == identity,
                         "设备或配置身份变化")

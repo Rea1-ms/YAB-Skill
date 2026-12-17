@@ -75,8 +75,13 @@ class Wire:
         service.ocr_ready = True
         service._create_thread = lambda d: FakeTask(self)
         service.webui_get = dict
-        service.provide_config_scan = lambda: [{"dir": d, "name": "同名"} for d in (TARGET, "other")]
-        service.provide_config_arg = lambda d: self.cfg if d == TARGET else self.other
+
+        def scan():
+            return [{"dir": d, "name": cfg["name"]} for d, cfg in ((TARGET, self.cfg), ("other", self.other))]
+
+        self.scan_files = patch("server.service.scan_configs", side_effect=scan)
+        self.scan_files.start()
+        service.provide_config_arg = lambda d: (self.cfg if d == TARGET else self.other).copy()
         service.provide_event_config = lambda d: self.events
         register_topics(hub, service)
         hub.register_provider("Meta", lambda _: {"version": "test", "ocr_ready": True})
@@ -106,6 +111,7 @@ class Wire:
         self.service.workers[TARGET].join(1)
 
     def close(self):
+        self.scan_files.stop()
         self.finish()
         self.loop.run_until_complete(self.loop.shutdown_default_executor())
         self.loop.close()
@@ -664,6 +670,116 @@ class Tests(unittest.TestCase):
         self.assertEqual(row["serial"], DEVICE)
         self.assertFalse(row["idle_evidence"])
         self.assertEqual(row["mode"], "未知")
+
+    def rename(self, directory, name):
+        cfg = self.w.cfg if directory == TARGET else self.w.other
+        with patch("core.config.config_set.ConfigSet") as config:
+            config.return_value.set.side_effect = cfg.__setitem__
+            self.w.service.config_rename(directory, name)
+            config.assert_called_once_with(directory)
+        self.w.run(asyncio.sleep(0))
+
+    def other_rename(self, modern, revert):
+        if modern:
+            self.modern()
+        self.other_running()
+        if modern:
+            self.w.service.states["other"]["runtime_device"] = "192.0.2.2:5555"
+        with self.audit() as check:
+            start = len(self.w.frames)
+            names = ["新名称", "同名"] if revert else ["新名称"]
+            for name in names:
+                self.rename("other", name)
+            frames = self.w.frames[start:]
+            self.assertEqual([f["v"][1]["name"] for f in frames if f["t"] == "ConfigScan"], names)
+            self.assertEqual([f["v"]["name"] for f in frames if f["t"] == "ConfigArg:other"], names)
+            self.assertEqual(check(), DEVICE)
+        self.assertEqual(self.w.controls, [("State:sample", "stop"), ("State:sample", "start")])
+        self.assertIn("已恢复调度", self.journal())
+        self.assertNotIn("接管告警", self.journal())
+        self.assertTrue(self.w.service.get_state(TARGET)["running"])
+
+    def test_other_rename_modern(self):
+        self.other_rename(True, False)
+
+    def test_other_rename_reverted_modern(self):
+        self.other_rename(True, True)
+
+    def test_other_rename_legacy(self):
+        self.other_rename(False, False)
+
+    def test_other_rename_reverted_legacy(self):
+        self.other_rename(False, True)
+
+    def test_target_rename_reverted_is_takeover(self):
+        self.modern()
+        self.w.real_queue()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            self.rename(TARGET, "新名称")
+            self.rename(TARGET, "同名")
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+        self.assertIn("接管告警", self.journal())
+
+    def scan_reverted(self, change):
+        self.modern()
+        self.w.real_queue()
+        with self.assertRaises(weekly.Unsafe), self.audit() as check:
+            original = self.w.service.provide_config_scan()
+            for value in (change(*original), original):
+                self.w.hub.push("ConfigScan", "full", value)
+            self.w.run(asyncio.sleep(0))
+            check()
+            self.fail("device access")
+        self.assertEqual(self.w.calls, ["stop"])
+
+    def test_scan_reordered_directories(self):
+        self.modern()
+        self.w.real_queue()
+        with self.audit() as check:
+            snapshot = self.w.service.provide_config_scan()
+            self.w.hub.push("ConfigScan", "full", snapshot[::-1])
+            self.assertEqual(check(), DEVICE)
+        self.assertEqual(self.w.calls, ["stop", "start"])
+
+    def test_scan_initial_target_name_mismatch(self):
+        self.modern()
+        original = self.w.hub.providers["ConfigArg"]
+        self.w.hub.register_provider("ConfigArg", lambda d: dict(original(d), name="改名")
+                                     if d == TARGET else original(d))
+        self.blocked()
+
+    def test_scan_target_rename(self):
+        self.scan_reverted(lambda a, b: [dict(a, name="目标改名"), b])
+
+    def test_scan_added_directory(self):
+        self.scan_reverted(lambda a, b: [a, b, dict(b, dir="new")])
+
+    def test_scan_removed_directory(self):
+        self.scan_reverted(lambda a, b: [a])
+
+    def test_scan_replaced_directory(self):
+        self.scan_reverted(lambda a, b: [a, dict(b, dir="replacement")])
+
+    def test_scan_duplicate_directory(self):
+        self.scan_reverted(lambda a, b: [a, b, dict(b, dir="OTHER")])
+
+    def test_scan_transient_error(self):
+        self.scan_reverted(lambda a, b: [a, dict(b, error="invalid")])
+
+    def test_scan_unrelated_name_with_extra_change(self):
+        self.scan_reverted(lambda a, b: [a, dict(b, name="新名称", extra=True)])
+
+    def test_scan_other_setting(self):
+        self.modern()
+        self.other_running()
+        self.w.service.states["other"]["runtime_device"] = "192.0.2.2:5555"
+        with self.audit() as check:
+            self.w.other["autostart"] = True
+            self.w.hub.push_full("ConfigArg:other")
+            self.assertEqual(check(), DEVICE)
+        self.assertEqual(self.w.calls, ["stop", "start"])
 
     def other_binding_frames(self, stage, modern=True, unrelated=False):
         if modern:
