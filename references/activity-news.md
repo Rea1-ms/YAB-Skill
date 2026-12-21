@@ -6,20 +6,26 @@
 
 | 区服 | 查询顺序 |
 | --- | --- |
-| 国服 | 查 [官网活动列表接口](https://bluearchive-cn.com/api/news/list?pageIndex=1&pageNum=10&type=4) 的 `data.rows`（公告列表）。按公告编号请求 `https://bluearchive-cn.com/api/news/detail?id=<编号>`（公告正文接口），读 `data.news.content`（正文）。报告链接使用 `https://bluearchive-cn.com/news/<编号>`（官网公告页）。 |
-| 国际服 | 先查 Nexon（发行商）的[活动公告](https://forum.nexon.com/bluearchive-en/board_list?board=3218)和[更新维护](https://forum.nexon.com/bluearchive-en/board_list?board=3217)。论坛超时、拒绝访问或只显示网页框架时，查 [Steam（游戏平台）官方公告源](https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=3557620&count=20&maxlength=0&feeds=steam_community_announcements)。从 `appnews.newsitems`（公告列表）的 `contents`（正文）提取原帖链接。若转发仅有标题，正文日期标为未核实。 |
+| 国服 | 查 [官网活动列表接口](https://bluearchive-cn.com/api/news/list?pageIndex=1&pageNum=10&type=4) 的 `data.rows`（公告列表），另查 `type=2` 的维护说明和日程笔记、`type=3` 的掉落预告。按公告编号请求 `https://bluearchive-cn.com/api/news/detail?id=<编号>`，读 `data.news.content`（正文）。报告链接使用 `https://bluearchive-cn.com/news/<编号>`（官网公告页）。 |
+| 国际服 | 先查 Nexon（发行商）的[活动公告](https://forum.nexon.com/bluearchive-en/board_list?board=3218)和[更新维护](https://forum.nexon.com/bluearchive-en/board_list?board=3217)。列表缺项或只显示框架时，查[论坛最新消息](https://forum.nexon.com/bluearchive-en/main)或 [Steam（游戏平台）官方公告源](https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=3557620&count=20&maxlength=0&feeds=steam_community_announcements)，从 `appnews.newsitems` 的 `contents` 提取原帖链接。 |
 | 日服 | 先查[日服官网](https://bluearchive.jp/news)和[日服官方账号](https://x.com/Blue_ArchiveJP)。正文不可用时查[日服资料站](https://bluearchive.wikiru.jp/)的进行中和预定活动，优先使用活动页附的官方预告。只查到资料站时标明来源，预定和占位日期照实说明。 |
 | 韩语界面 | 与国际服按同一排期核对，可对照 [Nexon（发行商）韩文公告](https://forum.nexon.com/bluearchive/)。韩语识别素材和实机验证状态单独记录。 |
 
-用公告正文确认开放、结束和所在时区。将兑换截止与活动结束分开；只有维护公告或网页活动时，按公告实际类型记录。网页只返回空框架时，优先取上表的公告数据；本机命令行请求失败可用 Node.js（运行环境）的 `fetch`（网页请求接口）查询。来源仍不可用时，写明区服和未核实的字段。
+论坛原帖只有摘要或转载仅有标题时，取原帖链接中 `thread` 的值，请求 `https://forum.nexon.com/api/v1/thread/<编号>`（公开公告正文）。核对 `boardId`、`threadId` 和 `title` 与原帖一致，读 `content`，不要用 `summary` 代替正文。保留表格行和单元格的对应关系，逐项核对活动时间、兑换期限和加倍日程；按原时区换算，注意跨日、跨年。报告链接用原帖。
+
+本机命令行请求失败可用 Node.js（运行环境）的 `fetch`（网页请求接口）查询。正文仍不可用或资料站列表与详情冲突时，列出未核实项，不猜日期。
 
 ## 游戏内核验
 
-日服只报告可帮助预判的活动。国服和国际服按各自公告与画面确定上线时间。剧情关卡、网页活动、掉落加倍和商店兑换分别记录。游戏内确认更替后，更新当期默认值、对应语言素材与关卡数据，保留历史活动，运行 `--suite activity`（活动组）；活动未变时沿用现有配置。
+日服只报告可帮助预判的活动。国服和国际服分清预加载、复刻、常驻回顾和已开放关卡。网页联动、登录赠礼、各类掉落及经验加倍、商店兑换分别记录。游戏内确认更替后，更新当期默认值、对应语言素材与关卡数据，保留历史活动，运行 `--suite activity`（活动组）；未确认更替时保留配置，明确提示已过期的默认值不能当作当期支持。
 
 定时检查前核对本机实际服务、所有配置和其他设备占用。只有明确授权临停和恢复的活动周检使用下述自动流程。普通排查或未授权时只读，有占用或状态不明就报告，等用户处理并重新核实。检查已登录区服的主页入口、活动标题、日期和关卡页；缺登录或语言画面时注明缺口。
 
 ### 已授权周检的临停与恢复
+
+先只读检查 `.cache/yab-weekly`（用户目录下的周检记录）中同一设备的请求、停稳和恢复证据。旧记录以异常结束不等于发过停止请求；若有未决请求，先只读核实并报告，不按旧记录重放。按 device-lock（串号锁）协议拿锁后再查服务。临停确认后续租并登记暂停，原停或单次自然结束不登记暂停。持锁到恢复核实，成功后清标再释锁；恢复异常保留标记并交接。
+
+收尾为“关闭游戏”时，停稳不代表已在游戏内。仅限已登录页面导航时，先确认前台和画面；非黑帧不能证明是游戏。无法确认就立即退出实机核验，按原条件复查恢复，不拉起应用、不重试停启。仅记录脱敏的页面判定与缺口，不保存原始账号画面。
 
 1. 先准备好实机检查步骤、短超时与退出条件。核对安装目录下正在运行的解释器、监听进程和端口，确认没有其他实例、脚本或人员使用目标设备。工具只看到指定的本机服务。使用含 websockets（实时通信库，15 及以上）的 Python（解释器），可复用安装版当前运行环境。把本技能的 scripts（脚本目录）加入本次进程的 PYTHONPATH（模块搜索路径），在该目录执行 `python -B weekly_scheduler.py --port 22267`（只读列出所有配置，端口按实际监听调整）。核对目录名、区服、配置绑定、本次运行设备和运行日志，显示名可能重复。目标原已停或用户手动停止后，复查已停稳且无其他占用即可按下一步核验，退出时保持关闭。
 2. 从周检任务传入设备地址、核实过的唯一配置目录、服务端口和授权。设备限明确的安卓网络地址，不自动猜测。仅把同步实机操作放在下面的上下文中，主线程执行，每次操作前调用 `check()`（重查占用并返回目标地址），限制每步时长。核对函数由本轮提供，直接使用检查返回的地址。遇到黑屏、需登录、接管或错误就退出，不在其中等用户、修改代码或审阅。
