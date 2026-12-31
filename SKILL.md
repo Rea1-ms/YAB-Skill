@@ -20,7 +20,7 @@ description: >
 | 识别和回放 | `uv run python develop_tools/run_offline_tests.py --suite activity`。[截图、弹窗、关卡和识别回归](references/offline-regression.md)。 |
 | 游戏任务与调度 | `module/<任务>.py` 的 `implement` → `core/Baas_thread.py` 的 `func_dict` → `core/config/default_config.py` 的 `EVENT_DEFAULT_CONFIG`。调度看 `core/scheduler.py`，完成动作看 `handle_then`。 |
 | 设备、OCR、配置、商店和通知 | [架构参考](references/architecture.md)。配置模板在 `core/config/default_config.py`，用 `develop_tools/generate_dataclass_code.py` 生成字段。`static.json`、`switch.json` 启动时重建。 |
-| WebUI | `uv run python -m server --api-only --port 8000`；`webapp/` 下 `pnpm install --frozen-lockfile`、`pnpm dev`、`pnpm run verify`。协议看 `server/hub.py` 和 `webapp/src/lib/ws.ts`。面板看 `server/panels.py`；枚举存中文原文，翻译改 `overrides.ts`。见 [前端开发](references/architecture.md#6-前端开发)。 |
+| WebUI | 先读项目 `docs/develop_doc/frontend.md`（前端开发规范）和 [前端开发](references/architecture.md#6-前端开发)。使用 Node.js 24（前端运行环境）。页面通过 `webapp/src/shared/api/api.ts` 调用后端，修改配置、面板或接口后重新生成类型。完整回归用 `pnpm -C webapp run verify:all`。 |
 | 桌面和容器 | `uv run python -m server.frontend --force` 构建网页；`desktop/` 下 `pnpm start` 或 `pnpm run smoke`。见 [桌面发行、更新与安装器](references/desktop-packaging.md)、[容器部署](references/docker.md)。 |
 | 选择性同步上游 | 对照 `dev`、未合入成果和 `pyproject.toml`。关于页使用上游完整提交号生成短链接，YAB 版本独立。见 [版本与配置](references/desktop-packaging.md#2-版本配置与品牌兼容)。 |
 

@@ -3,7 +3,7 @@
 ## 1. 进程与启动链
 
 - 在项目根目录运行 `uv sync --python 3.11`，再运行 `uv run python -m server --open`。读取 config/webui.json（全局网页配置），缺省监听本机 22267 端口，显式 `--host`（地址）与 `--port`（端口）覆盖保存值；`webui.py` 仍转发到相同入口。
-- Python（运行环境）默认 3.11，依赖兼容范围是 `>=3.9,<3.13`。前端使用 Vite 8（网页构建工具），所需 Node.js（前端运行环境）范围为 `^20.19.0 || ^22.12.0 || >=24.0.0`。
+- Python（运行环境）默认 3.11，依赖兼容范围是 `>=3.9,<3.13`。前端开发、测试和构建统一使用 Node.js 24（前端运行环境）。
 - `server/frontend.py` 先检查网页产物是否存在且未过期，需要时使用本机 pnpm（前端包管理器）安装锁文件依赖并构建。工具版本、路径和配置由开发者准备，包管理器不固定版本；不会自动下载或替换开发环境。
 - `--api-only`（仅后端模式）跳过网页构建及静态网页路由，供分开开发前端使用。`uv run python -m server.frontend --force`（强制构建命令）可手动重建网页。
 - 完整发行包使用内置网页，资源缺失会明确报错；完整程序打包前校验 `webapp/dist/index.html` 已存在。容器在构建阶段预置网页、依赖和识别资源，运行时直接使用；见 [容器构建与部署](docker.md)。
@@ -96,23 +96,27 @@
 ## 6. 前端开发
 
 开发或审阅网页控件时：
-1. 先读 `docs/develop_doc/frontend.md`，定位同类控件和 `webapp/src/app.css`（公共样式）。优先复用已有组件和样式，局部只保留必要布局；检查局部规则是否覆盖焦点、箭头和菜单。
+1. 先读 `docs/develop_doc/frontend.md`，定位同类控件和 `webapp/src/shared/styles/app.css`（公共样式）。优先复用已有组件和样式，局部只保留必要布局；检查局部规则是否覆盖焦点、箭头和菜单。
 2. 在当前版本的实际页面逐项对照宽窄屏布局、默认与焦点外观、鼠标和键盘操作、展开与选中状态及业务结果。按入口记录截图和结果，缺少条件时说明未测项和恢复条件；构建或直接赋值不能代替交互验证。
 3. 例如日志筛选：对照设置页的 `.input`（公共输入控件样式），分别在运行日志、系统日志输入关键词，用 Tab（切换焦点键）移至等级，展开菜单，以方向键和回车选级，核对组合命中、无匹配及清空恢复。
 
-- 前端为 Vite 8（构建工具）、Svelte 5（界面框架）和 TypeScript（类型语言），无额外界面框架，路由为 `#/<dir>/{home,schedule,config,settings,advanced}`，全局页 `#/update`（仅无第二段时匹配，避免与同名配置目录冲突）。
-- 项目中的 `docs/develop_doc/frontend.md`（前端开发规范）记录当前分工。`App.svelte`（应用入口）协调路由、配置与订阅，`Sidebar.svelte`（侧栏）处理导航和语言选择，`ProfileControls.svelte`（配置操作）处理配置选择、菜单与弹窗。
-- 页面、组件和状态操作通过 `src/lib/api.ts`（请求入口）调用后端，主题、操作名称、参数和返回类型集中维护，共用类型在 `src/lib/types.ts`（类型文件）。`src/lib/ws.ts`（通信客户端）负责重连、重新订阅及回执，订阅由 `stores.ts`（状态模块）管理。
-- 多语言：`src/lib/i18n/`——中文原文为 key；`locale` store（localStorage 'baas.lang' 持久化）+ `t` derived（模板 `{$t('中文')}`、脚本 `tNow()`）；词典 `locales/*.ts` 由 develop_tools/extract_i18n_from_ts.py 从旧 Qt .ts 生成（勿手改），手工补充进 `overrides.ts`。落盘/协议值永远中文原文，翻译只在显示层。
-- 帮助文档经 `webapp/src/lib/help-document.ts`（文档样式处理）解析，在真实头部末尾注入深色画布；内嵌文档不会继承外层主题，不要只设置透明背景。保留彩色强调与图片，用受限内嵌页显示，不批量重写源文档。
-- 结构化面板：`src/lib/components/fields/FieldControl.svelte` 分发 13 种字段类型（switch/text/number/select/checklist/shop_checklist/ordered_checklist/student_text/slots_select/tag_list/lesson_editor/sweep_editor/actions），`PanelAccordion.svelte` 渲染手风琴卡片，值经 `stores.ts` 的 setConfigValue/setSweep 写回；主页 `AssetBar.svelte` 轮询资产。
+- 前端为 Vite 8（构建工具）、Svelte 5（界面框架）和 TypeScript（类型语言），无额外界面框架，路由为 `#/<dir>/{home,schedule,config,game,settings,plugins,advanced}`，全局页 `#/update`（仅无第二段时匹配，避免与同名配置目录冲突）。
+- `webapp/src/app`（应用目录）负责入口、路由、侧栏与订阅，`pages`（页面目录）组合视图，`features`（业务目录）按功能组织控件和状态，`shared`（共享目录）存放通信、控件、样式、翻译和工具。颜色、间距与动效沿用 `shared/styles/tokens.css`（主题变量），页面宽度与断点统一在 `shared/ui/layout.ts`（布局参数）维护。
+- `app/subscriptions.ts`（订阅管理）按配置目录分别管理配置、调度、运行和日志。切换配置时隔离草稿，删除配置时清理缓存、草稿和页面位置。并发保存按版本处理冲突，保留未提交的修改，敏感值不写入持久草稿、错误提示或冲突对照。
+- 页面、组件和状态操作通过 `shared/api/api.ts`（请求入口）调用后端。普通请求使用 `requestJson`（统一请求函数）和响应校验，实时通信由 `shared/api/ws.ts` 管理。对照 `server/hub.py`（通信服务）和 `server/app.py`（接口注册），在 `shared/api/runtime.ts` 按主题和操作校验推送与回执，插件按命令校验。
+- 修改配置、`server/panels.py`（面板定义）或接口后，在项目根目录运行 `uv run --locked python -B develop_tools/generate_webapp_types.py`，一并提交 `webapp/src/shared/api/generated.ts`（生成类型与字段规则）。不手改或格式化生成文件。其余协议类型放在 `shared/api/types.ts`。
+- 游戏资讯页 `pages/Game.svelte` 共用 `features/runtime/game.ts`（活动与任务匹配逻辑）。核对区服、任务跳转、配置独立的兑换记录及刷新失败时的已有资料。兑换回归用 `uv run --locked python -B -m develop_tools.run_offline_tests --suite coupons`，不触发真实兑换。
+- 多语言：`src/shared/i18n/`——中文原文为 key；`locale` store（localStorage 'baas.lang' 持久化）+ `t` derived（模板 `{$t('中文')}`、脚本 `tNow()`）；词典 `locales/*.ts` 由 develop_tools/extract_i18n_from_ts.py 从旧 Qt .ts 生成（勿手改），手工补充进 `overrides.ts`。落盘/协议值永远中文原文，翻译只在显示层。
+- 帮助文档经 `webapp/src/features/update/help-document.ts`（文档样式处理）解析，在真实头部末尾注入深色画布；内嵌文档不会继承外层主题，不要只设置透明背景。保留彩色强调与图片，用受限内嵌页显示，不批量重写源文档。
+- 结构化面板由 `features/profile/fields/FieldControl.svelte`（字段控件）分发，`PanelAccordion.svelte`（折叠面板）展示，配置通过 `features/profile/stores.ts`（配置状态）写回。配置选择、菜单和弹窗由 `features/profile/ProfileControls.svelte`（配置操作）管理。
 - 桌面壳 `desktop/`（Electron）：开发或主动指定源码目录时，从 BAAS_PYTHON → .venv → webui.exe/YAB.exe → python 选择后端；完整发行始终校验并准备内置解释器与离线依赖，用内置源码启动服务。健康检查成功后加载页面；关闭到托盘、退出杀进程树；`pnpm run smoke` 无头冒烟。main.js 保留 ELECTRON_RUN_AS_NODE 泄漏自愈守卫。
 - 后端运行 `uv run python -m server --api-only --port 8000`；在 `webapp` 目录运行 `pnpm install --frozen-lockfile`（按锁文件安装）及 `pnpm dev`（开发服务）。代理包含普通接口和实时通信接口。
-- 用 `pnpm run format`（格式化）修正格式，再运行 `pnpm run verify`（统一检查）和 `pnpm build --emptyOutDir false`（保留旧产物的构建）。统一检查覆盖格式、静态规则和组件类型，生成的翻译词典跳过前两项。桌面自动发版在构建或复用产物之前先按锁文件安装并运行统一检查。包管理器沿用开发者本机版本。
+- 在仓库根目录用 `uv sync --locked --python 3.11` 准备环境，分别在网页和桌面目录按锁文件安装依赖。`pnpm -C webapp run verify`（前端检查）覆盖格式、静态规则、组件与类型、单元测试和生成结果比对，不会更新类型。`pnpm -C webapp run verify:backend` 检查后端网页接口，`pnpm -C desktop run test:web` 检查桌面关键页面。这三项对应 `sh .githooks/pre-commit`（提交前检查）。
+- `pnpm -C webapp run verify:all`（完整回归）包含前端检查、后端网页接口和完整桌面回归。单独构建用 `pnpm -C webapp build --emptyOutDir false`。桌面自动发版复用产物时也要通过前端检查。缓存和测试现场见[目录归属](desktop-packaging.md)。
 
 ### 首页与页面组件
 
-- 六页共用页面布局、页头、边距和滚动容器。调度、配置、设置和高级页居中，首页及更新与帮助全宽。切页只给进入的页面播放轻量动画，侧栏保持原位，系统开启减少动态效果时直接切换。
+- 各页共用页面布局、页头、边距和滚动容器。游戏资讯、调度、配置、设置和高级页居中，首页及更新与帮助全宽。切页只给进入的页面播放轻量动画，侧栏保持原位，系统开启减少动态效果时直接切换。
 - 开关与短数字框采用左侧标题、右侧控件；设备地址与端口随卡片宽度并排或换行。每日任务显示事件名，编辑和写入沿用内部事件键。调整这类布局时用窄窗口核对表格和字段。
 - 设置、配置和调度复用 `SectionPage.svelte`（分类页面模板）、`PanelList.svelte`（面板列表）及 `AccordionCard.svelte`（折叠卡片）。设置和配置默认展开首项，调度的「主线和活动」默认常开。收起动画检查减少动态效果时的表现。
 - 输入延时、串行写入与失焦或离页提交复用 `auto-save.ts`（自动保存模板）。面板操作等同组字段保存完成后再发任务请求，验证保存失败时不会发起任务。每日任务高级编辑的整组确认与主线活动字段自动保存各有入口。
@@ -124,15 +128,15 @@
 - 桌面端与网页共用版本栏。帮助文档跟随侧栏的界面语言，进入和换语言时自动打开该语言的第一篇。检查文档目录、默认选中项和窄屏阅读区。
 - 侧栏顶部第一颗灯表示后端连接，第二颗表示文字识别。用悬停和键盘焦点验证提示能区分两者；服务断开时，文字识别状态为未知。
 - “更新与帮助”使用全局路由，没有配置目录；侧栏使用最近选择的有效配置，返回主页、调度、配置、设置和高级页时继续使用它。浏览器允许本地存储时，刷新后也可恢复选择；没有有效记录时使用列表中的第一份有效配置。
-- 入口是 `webapp/src/App.svelte`（主界面）和 `webapp/src/lib/router.ts`（页面路由）。分清路由目录、侧栏选择与动态主题订阅：全局页可退订配置主题，但不应因此清空侧栏选择或生成空目录导航，也不发送停止任务、保存或重置配置的请求。
+- 入口是 `webapp/src/app/App.svelte`（主界面）和 `webapp/src/app/router.ts`（页面路由）。分清路由目录、侧栏选择与动态主题订阅：全局页仅保留侧栏改名所需的主配置订阅，但不应因此清空侧栏选择或生成空目录导航，也不发送停止任务、保存或重置配置的请求。
 - 在全局页选择其他配置会进入该配置主页；新建配置后，待配置列表出现对应目录再跳转，不能被全局页守卫提前返回阻断。全局路由仍只在没有第二段时匹配，保留与同名配置目录的兼容。
 - 在 `desktop`（桌面目录）运行 `node --test --test-concurrency=1 test/config-navigation.test.cjs`（隔离页面回归）。它独立构建当前网页，复用两配置模拟服务并在隐藏浏览器往返五个配置页面，检查全局页切换配置、刷新后的选择恢复与无效记录回退；比较启动迁移完成后的两份用户、事件和开关文件内容，不连接游戏设备。启动迁移与切页写入应分别判断；文件内容相同不能当作修改时间未变的证明。
-- 本地网页修复与构建通过不等于已安装程序包含修复；完整发行需重新打包。验证目录保留在 `develop_tools/out`（隔离输出目录），不自动删除。
+- 本地网页修复与构建通过不等于已安装程序包含修复；完整发行需重新打包。
 
 ### 弹窗与网页图标
 
-- 新建、重命名配置共用 `webapp/src/lib/components/Modal.svelte`（弹窗组件）。先检查弹窗和输入框各自的宽度限制，让输入框占满内容区并保留内边距；同时核对窄屏最大宽度与横向溢出。
-- 浏览器标签在 `webapp/index.html`（网页入口）引用图标，侧栏在 `webapp/src/lib/components/Sidebar.svelte`（侧栏组件）引用同一个 `/favicon.ico`（网站图标）。文件为 `webapp/public/favicon.ico`（静态图标），源素材为 `assets/logo.ico`（应用图标）；不要用桌面程序图标代替网页图标检查。
+- 新建、重命名配置共用 `webapp/src/shared/ui/Modal.svelte`（弹窗组件）。先检查弹窗和输入框各自的宽度限制，让输入框占满内容区并保留内边距；同时核对窄屏最大宽度与横向溢出。
+- 浏览器标签在 `webapp/index.html`（网页入口）引用图标，侧栏在 `webapp/src/app/Sidebar.svelte`（侧栏组件）引用同一个 `/favicon.ico`（网站图标）。文件为 `webapp/public/favicon.ico`（静态图标），源素材为 `assets/logo.ico`（应用图标）；不要用桌面程序图标代替网页图标检查。
 - `server/frontend.py`（网页准备入口）的产物过期判断包含 `webapp/public`（静态资源目录）；只改图标也要使旧产物过期。完整发行仍使用内置网页，更新资源需重新打包。
 - 前端检查与保留产物构建通过后，用正常安全设置的隐藏浏览器观察宽窄屏输入框边界、图标请求和实际侧栏尺寸。说明观察到的结果，不把类型检查当成布局验证。
 
@@ -146,7 +150,7 @@ uv run python -B -m unittest -q develop_tools.test.test_webui_runtime develop_to
 
 这组检查覆盖任务互斥、初始化停止、目录校验、识别失败、触控等待、网页资源准备、访问会话、网页监听持久化及通用设备连接，不需要实际连接游戏设备。
 
-协议调整后，再启动实际服务核实健康检查、主题订阅及调用回执；设备调用可模拟底层设备列表和连接，以隔离识别下载和游戏操作。网页变动再完成前端检查及构建。回归会在 `develop_tools/out`（忽略的验证目录）保留隔离数据，验证后按用户约定处理。
+协议调整后，再启动实际服务核实健康检查、主题订阅及调用回执；设备调用可模拟底层设备列表和连接，以隔离识别下载和游戏操作。网页变动再完成前端检查及构建。需完整保留网页测试现场时运行 `pnpm -C desktop run test:web --keep`。
 
 ## 8. 商店识别与有限重试
 

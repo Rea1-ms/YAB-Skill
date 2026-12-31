@@ -10,7 +10,7 @@
 | 桌面更新与发布 | `desktop/README.md`、`desktop/build.cjs`、`desktop/update-config.cjs`、`desktop/updater.cjs`、`desktop/main.js`、`desktop/test/updater.test.cjs` |
 | 远程构建与发行草稿 | `desktop/maintenance.md`、`.forgejo/workflows/yab-windows-build.yml`、`desktop/ci-release.ps1` |
 | 环境准备、配置迁移、失败恢复 | `desktop/runtime.cjs`、`desktop/main.js`、`core/distribution.py`、`desktop/test/runtime.test.cjs` |
-| 网页监听与浏览器入口 | `server/webui_settings.py`、`desktop/webui.cjs`、`desktop/main.js`、`webapp/src/lib/components/WebServerSettings.svelte` |
+| 网页监听与浏览器入口 | `server/webui_settings.py`、`desktop/webui.cjs`、`desktop/main.js`、`webapp/src/features/settings/WebServerSettings.svelte` |
 | 目录权限、安装身份、数据保留 | `desktop/installer-data.nsh`、`desktop/installer-progress.cjs`、`desktop/installer.nsh`、`desktop/runtime.cjs`、`desktop/test/installer.test.cjs` |
 | 安装路径、页面、主题、卸载选择 | `desktop/electron-builder.cjs`、`desktop/installer.nsh`、`desktop/installer-ui.nsh`、`desktop/installer-pages.nsh`、`desktop/installer-i18n.nsh`、`desktop/installer-translations/`、`desktop/native/installer-ui.cpp`、`desktop/test/installer.test.cjs` |
 | 复选框素材、许可、摘要 | `desktop/assets/checkbox/README.md`、`desktop/generate_checkbox_assets.cjs`、`desktop/build_installer_ui.py`、`desktop/.gitattributes`、`desktop/native/installer-ui.cpp` |
@@ -63,8 +63,8 @@
 uv sync --locked
 pnpm -C webapp install --frozen-lockfile
 pnpm -C desktop install --frozen-lockfile
-pnpm -C webapp run check
-pnpm -C desktop test
+pnpm -C webapp run verify:all
+
 $env:YAB_RELEASE_NOTES = '本次更新说明'
 pnpm -C desktop dist
 pnpm -C desktop dist:lite
@@ -225,7 +225,7 @@ pnpm -C desktop dist:lite:system
 - 进度回调跨线程时核对文字与百分比的读写和退出顺序，旧刷新不能作用于复用的句柄。对空帧有限重试，区分单个黑色像素与全黑样本。投递失败、图形资源查询失败或活动预览读数为零都要报告，不能按成功统计。
 - 分别检查弹窗和按钮位图，留存首次就绪时的主题、重绘与各次重试。某张位图无效时，仍要核验同轮另一张已取得的内容。移动和恢复都可能部分成功，读取两键实际位置后检查重复清除和重设。对进度页、原控件与覆盖控件分别模拟销毁复用，核对代次、刷新中退出和缩放投递失败。
 - 完成页的显示回调早于消息循环；等待页面就绪后在测试自身线程激活隐藏向导，再模拟取消勾选。检查“打开 YAB”默认勾选、取消后不启动及真实完成分派；启动接口替换为日志，不实际打开应用。
-- desktop/test/push-settings.test.cjs（通知表单回归）按当前输入在 desktop/build/cache/frontend（网页构建缓存）构建或复用网页，浏览器与模拟服务数据位于 develop_tools/out/tmp/onepush-ui-*（隔离目录）。通过 YAB_PUSH_TEST_FRONTEND（测试网页位置）交给 develop_tools/test/push_ui_server.py（隔离服务），先创建不提供网页的应用，再挂载该产物；不依赖被忽略的工作区网页，也不为测试扩大产品公共接口。
+- desktop/test/push-settings.test.cjs（通知表单回归）按当前输入在 公共仓库目录下的 yab-cache/v1/build/frontend（网页构建缓存）构建或复用网页，浏览器与模拟服务数据位于 .cache/tests（隔离目录）。通过 YAB_PUSH_TEST_FRONTEND（测试网页位置）交给 develop_tools/test/push_ui_server.py（隔离服务），先创建不提供网页的应用，再挂载该产物；不依赖被忽略的工作区网页，也不为测试扩大产品公共接口。
 - 保留真实健康检查和 WebSocket（实时通信）表单收发，拦截外部推送。超时附当前页面、前端错误及后端日志；先查资源和服务，不只增加超时。Electron（桌面运行环境）控制台使用事件对象的 level/message（等级与消息），不继续使用已废弃的位置参数。
 
 ## 8. 桌面网页访问
@@ -273,7 +273,7 @@ pnpm -C desktop dist:lite:system
 - “关闭窗口时的操作”提供仅关闭窗口、开启轻量模式和询问，默认询问；提示默认勾选“下次不再提示”。选择保存到应用数据目录的 desktop-settings.json（桌面设置），取消不记住。准备未完成或其他设置、提示窗口打开时只隐藏。
 - 从托盘恢复时复用后端，重建页面并恢复同源地址、窗口位置与大小；未保存输入会丢失，快速重复点击不得创建多个窗口。不承诺固定一秒内恢复或固定节省内存；用户单次测量只作为观察。此模式不改变硬件加速；普通启动未主动禁用，仅无头冒烟入口禁用。
 - 工具路径、检测状态和版本共用稳定布局，“正在检查”不额外插入一行推动下方内容。设置页及网页访问页复用现有样式，宽屏短选项避免无谓换行，窄屏不溢出；用真实页面分别检查。
-- webapp/src/lib/components/ToastHost.svelte（页面提示）固定在右上方，顶部倒计时条随实际时长缩短。到期时若鼠标悬停或键盘焦点仍在提示内，暂不关闭；两者离开后退出，不是重新开始倒计时。主动关闭保留，退出同时淡出、收缩高度，减少动态效果时立即切换；元素销毁清理计时和监听。
+- webapp/src/shared/ui/ToastHost.svelte（页面提示）固定在右上方，顶部倒计时条随实际时长缩短。到期时若鼠标悬停或键盘焦点仍在提示内，暂不关闭；两者离开后退出，不是重新开始倒计时。主动关闭保留，退出同时淡出、收缩高度，减少动态效果时立即切换；元素销毁清理计时和监听。
 - 选用现有窗口状态、真实设置页和提示渲染回归，检查关窗选择、持久化、释放与恢复、布局及到期交互；只改文档不重复产品测试。具体检查文件按 desktop/test（桌面回归目录）当前实现定位。
 
 ## 13. 构建目录与缓存归属
@@ -285,9 +285,9 @@ pnpm -C desktop dist:lite:system
 | 目录 | 用途与处理 |
 |---|---|
 | desktop/build/staging（临时构建目录）及旧构建批次 | 构建和验证结束后归档残留的中间产物，保留排查所需的日志和目录结构 |
-| desktop/build/cache（共享构建缓存） | 原位保留可复用的工具、解释器、依赖、网页和应用文件。只归档确认不再复用的临时工作目录 |
+| 公共仓库目录下的 yab-cache/v1（跨工作树共享缓存） | 各工作树独立安装依赖。网页回归与桌面打包按源码、资源、锁文件、构建配置、运行环境和平台复用构建。`build`（构建缓存）每类保留最近两版，合计上限 8 GiB，使用中的版本暂留。`tools`（工具缓存）按版本复用。用 `pnpm -C desktop run cache:status` 查看位置和占用 |
 | desktop/release（正式发行目录） | 保留交付和留档所需的安装包、压缩包及更新文件，确认已被替代的旧批次再归档 |
-| develop_tools/out（隔离验证输出） | 归档测试结束后遗留的临时目录。已完成的测试报告按现有分组移入 `.cache/test-results/`（历史测试报告目录），保留仍在使用的结果 |
+| .cache/tests（工作树独立测试目录） | 成功自动清理，失败保留最近 3 次且最长 7 天。`pnpm -C desktop run test:web --keep` 保留调试现场。旧版 `desktop/build/cache` 和 `develop_tools/out` 单独保留，整理前先确认用途 |
 
 移动前检查文件用途、引用、工作区改动和进程占用。配置、用户数据、开发环境和仍在使用的文件留在原位。未跟踪或被忽略的文件也可能是新代码和回归样本。归档时保留相对路径，遇到同名内容另建目录，不覆盖、不删除。移动后核对原位置、归档内容和工作区改动。
 
