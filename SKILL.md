@@ -19,7 +19,7 @@ description: >
 | 任务 | 工具与位置 |
 | --- | --- |
 | 启动 | `uv sync --python 3.11`，`uv run python -m server --open`，默认本机 `22267`。无网页入口 `main.py`。远程访问用 `BAAS_WEBUI_TOKEN`。 |
-| 活动周检与复刻 | [公告、接口与项目支持](references/activity-news.md)。先比三服日历，再核官方公告。按服比对 `current_game_activity`、`module/activities`、关卡和语言素材。游戏内确认更替后更新当期，保留历史。 |
+| 活动周检与复刻 | 先用 `D:/Files/Python/starrailassistant-top` 的[周检脚本](references/activity-news.md#周检先查三服日历)检查三服日历，再核官方公告和脚本支持。游戏内确认更替后更新当期，保留历史。 |
 | 实机周检 | 用 `device-lock` 管串号。在技能目录运行 `python -B scripts/weekly_scheduler.py --port 22267` 查看状态。已授权临停和恢复用 [weekly 上下文](references/activity-news.md#已授权周检的临停与恢复)。[工具源码](scripts/weekly_scheduler.py) · [隔离回归](scripts/test_weekly_scheduler.py)。 |
 | 识别和回放 | `uv run python develop_tools/run_offline_tests.py --suite activity`。[截图、弹窗、关卡和识别回归](references/offline-regression.md)。 |
 | 游戏任务与调度 | `module/<任务>.py` 的 `implement` → `core/Baas_thread.py` 的 `func_dict` → `core/config/default_config.py` 的 `EVENT_DEFAULT_CONFIG`。调度看 `core/scheduler.py`，完成动作看 `handle_then`。 |
